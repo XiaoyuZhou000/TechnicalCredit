@@ -1,0 +1,1335 @@
+{
+  "note": "Offline, real scheduler, 3 s quiet period; detector time and tokens per type from the live sample of 2026-11-28 (card 15A)",
+  "quietMs": 3000,
+  "pauseMs": 10000,
+  "profiles": [
+    {
+      "name": "1-type file",
+      "types": 1,
+      "serviceMs": 8819
+    },
+    {
+      "name": "3-type file",
+      "types": 3,
+      "serviceMs": 22539
+    }
+  ],
+  "rows": [
+    {
+      "profile": "1-type file",
+      "cooldownMs": 0,
+      "calls": 21,
+      "requests": 168,
+      "inputTokens": 166194,
+      "outputTokens": 36414,
+      "pauses": 16,
+      "served": 15,
+      "medianToCurrentMs": 11819,
+      "worstToCurrentMs": 15638,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 3000
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 15638
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": 12438
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": 3000
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 11819
+        }
+      ]
+    },
+    {
+      "profile": "1-type file",
+      "cooldownMs": 5000,
+      "calls": 19,
+      "requests": 152,
+      "inputTokens": 150366,
+      "outputTokens": 32946,
+      "pauses": 16,
+      "served": 15,
+      "medianToCurrentMs": 11819,
+      "worstToCurrentMs": 17438,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 13238
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 3000
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 15638
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": 17438
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": 3000
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 13238
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 11819
+        }
+      ]
+    },
+    {
+      "profile": "1-type file",
+      "cooldownMs": 10000,
+      "calls": 18,
+      "requests": 144,
+      "inputTokens": 142452,
+      "outputTokens": 31212,
+      "pauses": 16,
+      "served": 15,
+      "medianToCurrentMs": 11819,
+      "worstToCurrentMs": 24457,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 18238
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 3000
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 15638
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": 24457
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": 3000
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 18238
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 13038
+        }
+      ]
+    },
+    {
+      "profile": "1-type file",
+      "cooldownMs": 15000,
+      "calls": 18,
+      "requests": 144,
+      "inputTokens": 142452,
+      "outputTokens": 31212,
+      "pauses": 16,
+      "served": 14,
+      "medianToCurrentMs": 11819,
+      "worstToCurrentMs": 30638,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 23238
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 3000
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 30638
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": 16573
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 24957
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 18038
+        }
+      ]
+    },
+    {
+      "profile": "1-type file",
+      "cooldownMs": 20000,
+      "calls": 17,
+      "requests": 136,
+      "inputTokens": 134538,
+      "outputTokens": 29478,
+      "pauses": 16,
+      "served": 14,
+      "medianToCurrentMs": 12938,
+      "worstToCurrentMs": 34957,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 28238
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 3000
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 15638
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": 21573
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 14057
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": 15638
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 34957
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 23038
+        }
+      ]
+    },
+    {
+      "profile": "1-type file",
+      "cooldownMs": 30000,
+      "calls": 16,
+      "requests": 128,
+      "inputTokens": 126624,
+      "outputTokens": 27744,
+      "pauses": 16,
+      "served": 13,
+      "medianToCurrentMs": 25638,
+      "worstToCurrentMs": 38238,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 38238
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 3000
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 35638
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": 31573
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 34057
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": 25638
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 25776
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 33038
+        }
+      ]
+    },
+    {
+      "profile": "1-type file",
+      "cooldownMs": 60000,
+      "calls": 12,
+      "requests": 96,
+      "inputTokens": 94968,
+      "outputTokens": 20808,
+      "pauses": 16,
+      "served": 11,
+      "medianToCurrentMs": 12638,
+      "worstToCurrentMs": 68238,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 68238
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 3000
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 25638
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 25238
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": 11819
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": 12638
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 46957
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 31076
+        }
+      ]
+    },
+    {
+      "profile": "3-type file",
+      "cooldownMs": 0,
+      "calls": 18,
+      "requests": 432,
+      "inputTokens": 427356,
+      "outputTokens": 93636,
+      "pauses": 16,
+      "served": 9,
+      "medianToCurrentMs": 29013,
+      "worstToCurrentMs": 43078,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 35678
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 9539
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 43078
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": 29013
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 36117
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 30478
+        }
+      ]
+    },
+    {
+      "profile": "3-type file",
+      "cooldownMs": 5000,
+      "calls": 17,
+      "requests": 408,
+      "inputTokens": 403614,
+      "outputTokens": 88434,
+      "pauses": 16,
+      "served": 9,
+      "medianToCurrentMs": 28078,
+      "worstToCurrentMs": 46117,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 40678
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 9539
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 28078
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": 34013
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": 28078
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 46117
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 35478
+        }
+      ]
+    },
+    {
+      "profile": "3-type file",
+      "cooldownMs": 10000,
+      "calls": 16,
+      "requests": 384,
+      "inputTokens": 379872,
+      "outputTokens": 83232,
+      "pauses": 16,
+      "served": 8,
+      "medianToCurrentMs": 34147.5,
+      "worstToCurrentMs": 45678,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 45678
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 9539
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 38078
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 35217
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": 33078
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 40478
+        }
+      ]
+    },
+    {
+      "profile": "3-type file",
+      "cooldownMs": 15000,
+      "calls": 16,
+      "requests": 384,
+      "inputTokens": 379872,
+      "outputTokens": 83232,
+      "pauses": 16,
+      "served": 8,
+      "medianToCurrentMs": 41647.5,
+      "worstToCurrentMs": 50678,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 50678
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 9539
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 48078
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 45217
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": 38078
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 35656
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 45478
+        }
+      ]
+    },
+    {
+      "profile": "3-type file",
+      "cooldownMs": 20000,
+      "calls": 16,
+      "requests": 384,
+      "inputTokens": 379872,
+      "outputTokens": 83232,
+      "pauses": 16,
+      "served": 7,
+      "medianToCurrentMs": 55678,
+      "worstToCurrentMs": 58078,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 55678
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 9539
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 58078
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 55217
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 55678
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 56056
+        }
+      ]
+    },
+    {
+      "profile": "3-type file",
+      "cooldownMs": 30000,
+      "calls": 13,
+      "requests": 312,
+      "inputTokens": 308646,
+      "outputTokens": 67626,
+      "pauses": 16,
+      "served": 7,
+      "medianToCurrentMs": 25539,
+      "worstToCurrentMs": 65678,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 65678
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 9539
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": 28117
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 60478
+        }
+      ]
+    },
+    {
+      "profile": "3-type file",
+      "cooldownMs": 60000,
+      "calls": 12,
+      "requests": 288,
+      "inputTokens": 284904,
+      "outputTokens": 62424,
+      "pauses": 16,
+      "served": 6,
+      "medianToCurrentMs": 52878,
+      "worstToCurrentMs": 95678,
+      "perPause": [
+        {
+          "trace": "burst-pause",
+          "atMs": 2800,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "burst-pause",
+          "atMs": 15200,
+          "toCurrentMs": 95678
+        },
+        {
+          "trace": "slow-typing",
+          "atMs": 30000,
+          "toCurrentMs": 25539
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "undo-back",
+          "atMs": 16000,
+          "toCurrentMs": 9539
+        },
+        {
+          "trace": "save-heavy",
+          "atMs": 55000,
+          "toCurrentMs": 53078
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 52678
+        },
+        {
+          "trace": "work-session",
+          "atMs": 2000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 27000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 70000,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 92100,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 104500,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 171600,
+          "toCurrentMs": null
+        },
+        {
+          "trace": "work-session",
+          "atMs": 189200,
+          "toCurrentMs": 90478
+        }
+      ]
+    }
+  ]
+}

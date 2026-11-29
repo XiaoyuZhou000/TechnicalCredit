@@ -10,7 +10,11 @@ import {
   FileEventHandler,
   type MonitoredDocument,
 } from '@/background/events/fileEvents';
-import { Scheduler } from '@/background/scheduler/scheduler';
+import {
+  DEFAULT_COOLDOWN_MS,
+  DEFAULT_QUIET_MS,
+  Scheduler,
+} from '@/background/scheduler/scheduler';
 import { createFakeTimers } from '@/test/background/fakeTimers';
 import {
   createMemoryCacheStore,
@@ -24,8 +28,9 @@ import {
  */
 
 const W = 'file:///w';
-const QUIET = 3000;
-const COOL = 30_000;
+// The production defaults, so this suite follows them (10 s cooldown since card 15A).
+const QUIET = DEFAULT_QUIET_MS;
+const COOL = DEFAULT_COOLDOWN_MS;
 const MOCK_DELAY = 2000;
 
 /** Just enough of a `vscode.TextDocument` for the event handler. */
