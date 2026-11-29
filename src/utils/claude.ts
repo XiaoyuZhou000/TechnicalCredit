@@ -9,11 +9,37 @@ import {
   CLAUDE_TIMEOUT_MS,
 } from '@/utils/claudeConfig';
 
-dotenv.config({ path: path.join(__dirname, '..', '.env') });
+const ENV_PATH = path.join(__dirname, '..', '.env');
 
-const claude = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-});
+dotenv.config({ path: ENV_PATH });
+
+function createClient(): Anthropic {
+  return new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+}
+
+let claude = createClient();
+
+/** Card 15: whether a key is configured; never exposes it. */
+export function credentialPresent(): boolean {
+  return (process.env.ANTHROPIC_API_KEY ?? '') !== '';
+}
+
+/**
+ * Card 15: re-reads `.env`, overriding the loaded key, and rebuilds the client so the next call
+ * uses it. For the "Retry Live Background Analysis" command after a key was fixed.
+ */
+export function reloadCredential(): void {
+  dotenv.config({ path: ENV_PATH, override: true, quiet: true });
+  claude = createClient();
+}
+
+export interface CallOptions {
+  /**
+   * The SDK retries rate limits and server errors by default. Card 15's background path passes
+   * 0, so every billed request is one it counted; the manual command keeps the default.
+   */
+  readonly maxRetries?: number;
+}
 
 /** Tokens billed for one response, as the API reports them. */
 export interface ClaudeUsage {
@@ -34,6 +60,7 @@ export async function callClaude<T>(
   userMessage: string,
   signal?: AbortSignal,
   onUsage?: (usage: ClaudeUsage) => void,
+  options?: CallOptions,
 ): Promise<T> {
   const timeout = AbortSignal.timeout(CLAUDE_TIMEOUT_MS);
   let response: Anthropic.Message;
@@ -48,7 +75,12 @@ export async function callClaude<T>(
           { role: 'user', content: userMessage },
         ],
       },
-      { signal: signal ? AbortSignal.any([signal, timeout]) : timeout },
+      {
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        ...(options?.maxRetries !== undefined && {
+          maxRetries: options.maxRetries,
+        }),
+      },
     );
   } catch (e) {
     // The SDK reports every abort alike; the caller's own abort keeps the SDK's error.

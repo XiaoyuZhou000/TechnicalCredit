@@ -1,6 +1,6 @@
 /**
  * Card 15: why a live Claude request failed, in terms the live controller can act on. The
- * provider's own error types stay in the client adapter (`src/utils/claudeErrors.ts`), so core
+ * provider's own error types stay in the client adapter (`claudeErrors.ts` in `src/utils`), so core
  * code never loads the SDK.
  *
  * - `auth`: the key was rejected; the gate stays closed until the engineer retries.

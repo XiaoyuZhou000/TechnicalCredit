@@ -2,6 +2,7 @@ import {
   LiveController,
   type LiveControllerOptions,
 } from '@/background/live/liveController';
+import { LiveCallError } from '@/background/live/liveErrors';
 import { createFakeTimers } from '@/test/background/fakeTimers';
 
 jest.mock('@/utils/claude', () => {
@@ -90,5 +91,106 @@ describe('US1: enablement', () => {
     controller.dispose();
     controller.changed();
     expect(heard).not.toHaveBeenCalled();
+  });
+});
+
+/** A fake Claude client: answers `{}`, or throws what the test queues. */
+function fakeClient() {
+  const sent: string[] = [];
+  const failures: unknown[] = [];
+  const client = (
+    _system: string,
+    user: string,
+    _signal: AbortSignal,
+  ): Promise<unknown> => {
+    sent.push(user);
+    const failure = failures.shift();
+    return failure === undefined
+      ? Promise.resolve({})
+      : Promise.reject(failure);
+  };
+  return { client, sent, failures };
+}
+
+const SIGNAL = new AbortController().signal;
+const KEY = 'sk-ant-FAKE-KEY-123';
+
+describe('US2: credential states', () => {
+  it('reports a missing key as "credential-missing" and admits nothing', () => {
+    const { controller } = setup({ enabled: true, key: false });
+    expect(controller.gate()).toEqual({
+      open: false,
+      reason: 'credential-missing',
+    });
+    expect(controller.status().credential).toBe('missing');
+    expect(controller.admits()).toBe(false);
+  });
+
+  it('marks the key invalid after exactly one rejected request, and closes the gate', async () => {
+    const { controller } = setup({ enabled: true });
+    const fake = fakeClient();
+    fake.failures.push(new LiveCallError('auth', 'Claude API 401'));
+    const wrapped = controller.wrap(fake.client);
+    const heard = jest.fn();
+    controller.onChange(heard);
+
+    await expect(wrapped('s', 'u1', SIGNAL)).rejects.toBeInstanceOf(
+      LiveCallError,
+    );
+
+    expect(fake.sent).toHaveLength(1);
+    expect(controller.status().credential).toBe('invalid');
+    expect(controller.gate()).toEqual({
+      open: false,
+      reason: 'credential-invalid',
+    });
+    expect(heard).toHaveBeenCalled();
+  });
+
+  it('sends nothing more while the key is invalid', async () => {
+    const { controller } = setup({ enabled: true });
+    const fake = fakeClient();
+    fake.failures.push(new LiveCallError('auth', 'Claude API 401'));
+    const wrapped = controller.wrap(fake.client);
+    await wrapped('s', 'u1', SIGNAL).catch(() => undefined);
+
+    await expect(wrapped('s', 'u2', SIGNAL)).rejects.toBeInstanceOf(
+      LiveCallError,
+    );
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it('clears an invalid key on retry', async () => {
+    const { controller } = setup({ enabled: true });
+    const fake = fakeClient();
+    fake.failures.push(new LiveCallError('auth', 'Claude API 401'));
+    const wrapped = controller.wrap(fake.client);
+    await wrapped('s', 'u1', SIGNAL).catch(() => undefined);
+
+    controller.retry();
+
+    expect(controller.gate()).toEqual({ open: true });
+    await expect(wrapped('s', 'u2', SIGNAL)).resolves.toEqual({});
+  });
+
+  it('passes other failures through without changing the gate', async () => {
+    const { controller } = setup({ enabled: true });
+    const fake = fakeClient();
+    fake.failures.push(new Error('boom'));
+    await expect(
+      controller.wrap(fake.client)('s', 'u', SIGNAL),
+    ).rejects.toThrow('boom');
+    expect(controller.gate()).toEqual({ open: true });
+  });
+
+  it('never puts the key in its status', async () => {
+    const { controller } = setup({ enabled: true });
+    const fake = fakeClient();
+    fake.failures.push(new LiveCallError('auth', 'Claude API 401'));
+    await controller
+      .wrap(fake.client)('s', 'u', SIGNAL)
+      .catch(() => undefined);
+    expect(JSON.stringify(controller.status())).not.toContain(KEY);
+    expect(JSON.stringify(controller.gate())).not.toContain(KEY);
   });
 });

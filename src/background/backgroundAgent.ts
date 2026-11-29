@@ -35,7 +35,12 @@ import { RequestTimeline } from '@/background/scheduler/timeline';
 import { BackgroundStatus } from '@/background/status/backgroundStatus';
 import { BackgroundStatusPanel } from '@/background/status/statusPanel';
 import { findAdrs, type AdrSummary } from '@/context/findAdrs';
-import { callClaude } from '@/utils/claude';
+import {
+  callClaude,
+  credentialPresent,
+  reloadCredential,
+} from '@/utils/claude';
+import { classifyClaudeError } from '@/utils/claudeErrors';
 
 /** The one place real time is bound; core modules only ever see a `Clock`. */
 const realClock: Clock = {
@@ -169,22 +174,29 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
       `${configuredMode.reason}; using ${DEFAULT_MODE}`,
     );
   }
-  // Card 14: the same detection core as the manual command. Its client is bound only here.
-  const adrs = createAdrReader();
-  const real = new RealDetector({
-    client: (systemPrompt, userMessage, signal) =>
-      callClaude(systemPrompt, userMessage, signal),
-    adrsFor: () => adrs.read(),
-    clock: realClock,
-    fileNameOf: (fileUri) => vscode.Uri.parse(fileUri).fsPath,
-  });
   // Card 15: the live-call gate. Off until the engineer enables it for this workspace.
   const live = new LiveController({
     clock: realClock,
     enabled: () =>
       context.workspaceState.get<unknown>(LIVE_ENABLED_KEY) === true,
     trusted: () => vscode.workspace.isTrusted,
-    credentialPresent: () => (process.env.ANTHROPIC_API_KEY ?? '') !== '',
+    credentialPresent,
+  });
+  // Card 14: the same detection core as the manual command. Its client is bound only here.
+  // Card 15: no SDK retries, so every billed request passes the controller, which counts it and
+  // reacts to provider errors classified outside the core.
+  const adrs = createAdrReader();
+  const real = new RealDetector({
+    client: live.wrap((systemPrompt, userMessage, signal) =>
+      callClaude(systemPrompt, userMessage, signal, undefined, {
+        maxRetries: 0,
+      }).catch((error: unknown) => {
+        throw classifyClaudeError(error) ?? error;
+      }),
+    ),
+    adrsFor: () => adrs.read(),
+    clock: realClock,
+    fileNameOf: (fileUri) => vscode.Uri.parse(fileUri).fsPath,
   });
   const detector = new BackgroundDetector({
     mock,
@@ -344,6 +356,14 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
       );
     },
   );
+  // After fixing a key: reload it, clear a rejected-key state, and let waiting work go on.
+  const retryLive = vscode.commands.registerCommand(
+    'technicalcredit.retryLiveAnalysis',
+    () => {
+      reloadCredential();
+      live.retry();
+    },
+  );
   const trustGranted = vscode.workspace.onDidGrantWorkspaceTrust(() =>
     live.changed(),
   );
@@ -356,6 +376,7 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
     showStatus,
     enableLive,
     disableLive,
+    retryLive,
     trustGranted,
     statusPanel,
     tracker,

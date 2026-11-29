@@ -1,6 +1,8 @@
 import type { BackgroundDetector } from '@/background/detector/backgroundDetector';
 import type { Clock } from '@/background/scheduler/clock';
+import { LiveCallError } from '@/background/live/liveErrors';
 import type { Admission } from '@/background/scheduler/scheduler';
+import type { ClaudeClient } from '@/detection/detectTechnicalCredit';
 
 /** Why live calls are not allowed now, in the order they are checked (data-model.md). */
 export type LiveGateReason =
@@ -67,6 +69,8 @@ export class LiveController implements Admission {
   private readonly trusted: () => boolean;
   private readonly credentialPresent: () => boolean;
   private readonly listeners = new Set<() => void>();
+  /** Set by a rejected key; cleared only by `retry()`. */
+  private credentialInvalid = false;
   private disposed = false;
 
   constructor(options: LiveControllerOptions) {
@@ -93,7 +97,10 @@ export class LiveController implements Admission {
   }
 
   credential(): CredentialState {
-    return this.credentialPresent() ? 'present' : 'missing';
+    if (!this.credentialPresent()) {
+      return 'missing';
+    }
+    return this.credentialInvalid ? 'invalid' : 'present';
   }
 
   status(): LiveStatus {
@@ -126,6 +133,41 @@ export class LiveController implements Admission {
     this.notify();
   }
 
+  /**
+   * The engineer asks to try again: clears a rejected key (after the composition root reloaded
+   * it), so the next eligible work may call once more.
+   */
+  retry(): void {
+    this.credentialInvalid = false;
+    this.notify();
+  }
+
+  /**
+   * Wraps the Claude client the real detector uses. Each request first checks that nothing has
+   * closed the gate since the analysis started (a rejected key, say); a `LiveCallError` thrown
+   * by the client closes the gate as its kind says, then fails the request as before. It never
+   * retries.
+   */
+  wrap(client: ClaudeClient): ClaudeClient {
+    return async (systemPrompt, userMessage, signal) => {
+      const refused = this.sendRefusal();
+      if (refused !== undefined) {
+        throw new LiveCallError(
+          'other',
+          `live calls closed: ${GATE_REASON_TEXT[refused]}`,
+        );
+      }
+      try {
+        return await client(systemPrompt, userMessage, signal);
+      } catch (error) {
+        if (error instanceof LiveCallError) {
+          this.react(error);
+        }
+        throw error;
+      }
+    };
+  }
+
   dispose(): void {
     this.disposed = true;
     this.listeners.clear();
@@ -145,7 +187,25 @@ export class LiveController implements Admission {
     if (!this.credentialPresent()) {
       return 'credential-missing';
     }
+    if (this.credentialInvalid) {
+      return 'credential-invalid';
+    }
     return undefined;
+  }
+
+  /**
+   * Whether a request of an analysis already admitted may still be sent. Unlike admission, this
+   * ignores the reservation for new analyses: a running analysis already holds its own.
+   */
+  private sendRefusal(): LiveGateReason | undefined {
+    return this.reason();
+  }
+
+  private react(error: LiveCallError): void {
+    if (error.kind === 'auth' && !this.credentialInvalid) {
+      this.credentialInvalid = true;
+      this.notify();
+    }
   }
 
   private notify(): void {

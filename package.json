@@ -38,6 +38,10 @@
       {
         "command": "technicalcredit.disableLiveAnalysis",
         "title": "Technical Credit: Disable Live Background Analysis"
+      },
+      {
+        "command": "technicalcredit.retryLiveAnalysis",
+        "title": "Technical Credit: Retry Live Background Analysis"
       }
     ],
     "menus": {
