@@ -1,5 +1,9 @@
 import { formatIdentity } from '@/background/detector/versionTracker';
-import { GATE_REASON_TEXT } from '@/background/live/liveController';
+import {
+  GATE_REASON_TEXT,
+  type LiveGateReason,
+  type LiveUsage,
+} from '@/background/live/liveController';
 import type { FileStatus } from '@/background/scheduler/scheduler';
 import type { StatusSnapshot } from '@/background/status/backgroundStatus';
 
@@ -51,6 +55,9 @@ function waitingCell(
   takenAt: number,
   time: (ms: number) => string,
 ): string {
+  if (file.interrupted !== undefined && file.pending === undefined) {
+    return 'interrupted · edit the file or run Retry';
+  }
   if (file.keptUntil !== undefined) {
     return escapeHtml(`closed · cooldown until ${time(file.keptUntil)}`);
   }
@@ -141,11 +148,38 @@ function liveLine(
       state += ` until ${time(gate.resetsAt)}`;
     }
   }
-  const usage = `API key: ${live.credential} · Requests in the last 24 h: ${live.used} / ${live.limit}${live.reserved > 0 ? ` (${live.reserved} reserved)` : ''}`;
-  return `<p class="live">${escapeHtml(state)}</p>
-<p>${escapeHtml(usage)}</p>
-`;
+  const lines = [`<p class="live">${escapeHtml(state)}</p>`];
+  const advice = ADVICE[gate.reason ?? 'open'];
+  if (!gate.open && advice !== undefined) {
+    lines.push(`<p>${escapeHtml(advice)}</p>`);
+  }
+  const parts = [`API key: ${live.credential}`];
+  if (live.attempts !== undefined) {
+    parts.push(`Analyses in the last 24 h: ${usageText(live.attempts)}`);
+  }
+  if (live.requests !== undefined) {
+    parts.push(`Requests: ${usageText(live.requests)}`);
+  }
+  lines.push(`<p>${escapeHtml(parts.join(' · '))}</p>`);
+  return `${lines.join('\n')}\n`;
 }
+
+function usageText(usage: LiveUsage): string {
+  const reserved = usage.reserved > 0 ? ` (${usage.reserved} reserved)` : '';
+  return `${usage.used} / ${usage.limit.toLocaleString('en-US')}${reserved}`;
+}
+
+/** Card 15: what the engineer can do about a closed gate, where there is something to do. */
+const ADVICE: Partial<Record<LiveGateReason | 'open', string>> = {
+  'credential-invalid':
+    'The API key was rejected. Fix ANTHROPIC_API_KEY in .env and run "Technical Credit: Retry Live Background Analysis", or set technicalcredit.background.detector to "mock" to keep using the mock detector.',
+  'credential-missing':
+    'No API key is configured. Add ANTHROPIC_API_KEY to .env and run "Technical Credit: Retry Live Background Analysis", or set technicalcredit.background.detector to "mock".',
+  'allowance-exhausted':
+    'The account\'s credit or allowance is used up. Once it is topped up, run "Technical Credit: Retry Live Background Analysis" (this may trigger billed analysis).',
+  'quota-unavailable':
+    'The shared usage record could not be read or saved, so no paid call is made. It is checked again every 30 s, or run "Technical Credit: Retry Live Background Analysis".',
+};
 
 function row(
   file: FileStatus,

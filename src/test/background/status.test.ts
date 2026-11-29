@@ -967,9 +967,8 @@ describe('live analysis on the status page (card 15)', () => {
     enabled: false,
     gate: { open: false, reason: 'off' },
     credential: 'present',
-    used: 0,
-    limit: 400,
-    reserved: 0,
+    attempts: { used: 0, reserved: 0, limit: 400 },
+    requests: { used: 0, reserved: 0, limit: 3_200 },
   };
 
   it('shows no live section while the mock is in use', () => {
@@ -982,7 +981,7 @@ describe('live analysis on the status page (card 15)', () => {
     const html = render(liveStatus(base).status);
     expect(html).toContain('Live analysis: off');
     expect(html).toContain(
-      'API key: present · Requests in the last 24 h: 0 / 400',
+      'API key: present · Analyses in the last 24 h: 0 / 400 · Requests: 0 / 3,200',
     );
   });
 
@@ -1001,12 +1000,55 @@ describe('live analysis on the status page (card 15)', () => {
         liveStatus({
           ...base,
           enabled: true,
-          used: 380,
-          reserved: 48,
+          attempts: { used: 399, reserved: 1, limit: 400 },
           gate: { open: false, reason: 'limit', resetsAt: 90_000 },
         }).status,
       ),
     ).toContain('usage limit reached until t+90000');
+  });
+
+  it('shows reserved usage next to what is used', () => {
+    const html = render(
+      liveStatus({
+        ...base,
+        enabled: true,
+        gate: { open: true },
+        attempts: { used: 3, reserved: 2, limit: 400 },
+        requests: { used: 24, reserved: 96, limit: 3_200 },
+      }).status,
+    );
+    expect(html).toContain(
+      'Analyses in the last 24 h: 3 / 400 (2 reserved) · Requests: 24 / 3,200 (96 reserved)',
+    );
+  });
+
+  it('tells the engineer what to do about a rejected key, including the mock detector', () => {
+    const html = render(
+      liveStatus({
+        ...base,
+        enabled: true,
+        credential: 'invalid',
+        gate: { open: false, reason: 'credential-invalid' },
+      }).status,
+    );
+    expect(html).toContain('Live analysis: waiting · API key rejected');
+    expect(html).toContain('The API key was rejected.');
+    expect(html).toContain('Retry Live Background Analysis');
+    expect(html).toContain(
+      'technicalcredit.background.detector to &quot;mock&quot;',
+    );
+  });
+
+  it('explains an unavailable usage record and that no paid call is made', () => {
+    const html = render(
+      liveStatus({
+        ...base,
+        enabled: true,
+        gate: { open: false, reason: 'quota-unavailable' },
+      }).status,
+    );
+    expect(html).toContain('Live analysis: waiting · usage record unavailable');
+    expect(html).toContain('so no paid call is made');
   });
 
   it('says an exhausted allowance waits for the engineer, with no end time', () => {
@@ -1044,6 +1086,27 @@ describe('live analysis on the status page (card 15)', () => {
       { nonce: 'N', formatTime: time },
     );
     expect(html).toContain('too large for live analysis (v1)');
+  });
+
+  it('shows interrupted content as waiting for an edit or Retry', () => {
+    const { status, scheduler } = liveStatus(base);
+    scheduler.submit(snapshot(A_URI, 'class A {}'));
+    const row = status.snapshot().files[0];
+    const html = renderStatusHtml(
+      {
+        ...status.snapshot(),
+        files: [
+          {
+            ...row,
+            pending: undefined,
+            waitingFor: undefined,
+            interrupted: { version: 1, contentHash: 'a'.repeat(64) },
+          },
+        ],
+      },
+      { nonce: 'N', formatTime: time },
+    );
+    expect(html).toContain('interrupted · edit the file or run Retry');
   });
 
   it('refreshes at the end of a pause with no event', () => {

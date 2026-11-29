@@ -70,7 +70,7 @@ function config(
 }
 
 describe('runLiveControls', () => {
-  it('sends one analysis, skips the 4-type file, and is refused by the limit after', async () => {
+  it('sends one paid attempt, skips the 4-type file for free, and is refused by the attempt limit after', async () => {
     const { config: c, fake } = config();
 
     const result = await runLiveControls(c);
@@ -81,12 +81,13 @@ describe('runLiveControls', () => {
     expect(
       result.steps.map((s) => [s.name, s.outcome.split(' ')[0], s.requests]),
     ).toEqual([
-      ['one-type', 'done', 8],
       ['four-types', 'skipped:too-many-types', 0],
-      ['over-limit', 'failed', 0],
+      ['one-type', 'done', 8],
+      ['over-limit', 'skipped:live-disabled', 0],
     ]);
+    // The skipped 4-type file cost no attempt; the 1-type file cost the only one.
+    expect(result.steps.map((s) => s.attemptsUsed)).toEqual([0, 1, 1]);
     expect(result.steps[2].gate).toBe('limit');
-    expect(result.steps[2].ledgerUsed).toBe(8);
     expect(result.stoppedBy).toBeUndefined();
   });
 
@@ -114,7 +115,7 @@ describe('runLiveControls', () => {
     const result = await runLiveControls(c);
 
     expect(result.stoppedBy).toBe('rate-limit');
-    expect(result.steps).toHaveLength(1);
+    expect(result.steps).toHaveLength(2);
     expect(result.requests).toBeLessThanOrEqual(CONTROLS_REQUESTS);
   });
 

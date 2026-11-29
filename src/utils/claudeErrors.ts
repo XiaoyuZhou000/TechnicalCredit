@@ -20,8 +20,8 @@ function isAllowance(error: APIError): boolean {
 }
 
 /**
- * Card 15 (research R5): maps an SDK error to what the live controller acts on, so core code
- * never loads the SDK. Aborts, timeouts, connection failures and non-SDK errors are left alone
+ * Card 15 (ARCHITECTURE.md, "Live usage controls (card 15)", rule 6): maps an SDK error to
+ * what the live controller acts on, so core code never loads the SDK. Aborts, timeouts, connection failures and non-SDK errors are left alone
  * (`undefined`), so the detection service still tells a cancellation or timeout apart. The
  * message names only the status and type: the provider's own text can quote the request.
  */

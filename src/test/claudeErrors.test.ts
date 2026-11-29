@@ -8,7 +8,7 @@ jest.mock('@/utils/claude', () => {
 });
 
 /**
- * Card 15 (research R5): the SDK's errors mapped to what the live controller acts on. Built with
+ * Card 15 (ARCHITECTURE.md, "Live usage controls (card 15)", rule 6): the SDK's errors mapped to what the live controller acts on. Built with
  * the SDK's own `APIError.generate`, as the client does on a real response; no client, no key.
  */
 

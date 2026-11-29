@@ -1,29 +1,34 @@
+import { BackgroundDetector } from '@/background/detector/backgroundDetector';
 import type { DetectorResult } from '@/background/detector/detector';
+import { MockDetector } from '@/background/detector/mockDetector';
 import { RealDetector } from '@/background/detector/realDetector';
 import {
+  GATE_REASON_TEXT,
   LiveController,
   MAX_LIVE_TYPES,
+  RESERVE_PER_ANALYSIS,
   type LiveGateReason,
 } from '@/background/live/liveController';
 import type { LiveCallError } from '@/background/live/liveErrors';
-import { UsageLedger } from '@/background/live/usageLedger';
+import { QuotaLedger } from '@/background/live/quotaLedger';
+import { MemoryQuotaStore } from '@/background/live/quotaStore';
 import type { Clock } from '@/background/scheduler/clock';
 import {
   createBudgetClient,
   type UsageClient,
 } from '@/measurement/budgetClient';
-import { memoryStore } from '@/measurement/liveSample';
 
 /**
- * Card 15 US6: a small live check of the usage controls against the real service. It sends at
- * most `CONTROLS_REQUESTS` requests (one 1-type analysis), and checks the rest without sending:
- * a 4-type file is skipped by the per-analysis cap, and a further analysis is refused by the
- * usage limit, set here to exactly that one analysis. Records metadata only.
+ * Card 15: a small live check of the usage controls against the real service, through the real
+ * background detector in real mode. It checks that a 4-type file is skipped by the per-analysis
+ * cap and costs no attempt, then sends at most `CONTROLS_REQUESTS` requests (one 1-type analysis,
+ * one paid attempt), then checks that a further analysis is refused because the attempt limit,
+ * set here to 1, is used up. Records metadata only.
  */
 
 /** The requests this check sends when everything works: one type's 8 heuristic calls. */
 export const CONTROLS_REQUESTS = 8;
-/** The most an approved run may allow (quickstart.md step 4). */
+/** The most an approved run may allow (ARCHITECTURE.md, "Live usage controls (card 15)"). */
 export const MAX_CONTROLS_BUDGET = 24;
 
 export interface ControlsFixtures {
@@ -31,7 +36,7 @@ export interface ControlsFixtures {
   readonly oneType: string;
   /** Four top-level types, over the cap. */
   readonly fourTypes: string;
-  /** Another one-type file, for the request the usage limit must refuse. */
+  /** Another one-type file, which the used-up attempt limit must refuse. */
   readonly secondOneType: string;
 }
 
@@ -52,7 +57,8 @@ export interface ControlsStep {
   readonly outcome: string;
   /** Requests sent during this step. */
   readonly requests: number;
-  readonly ledgerUsed: number;
+  /** Paid attempts counted after this step. */
+  readonly attemptsUsed: number;
   readonly gate: LiveGateReason | 'open';
 }
 
@@ -94,11 +100,12 @@ export async function runLiveControls(
     config.client,
     config.budget,
   );
-  const ledger = new UsageLedger({
-    store: memoryStore(),
+  const ledger = new QuotaLedger({
+    store: new MemoryQuotaStore(),
     windowId: 'live-controls',
     clock: config.clock,
-    limit: CONTROLS_REQUESTS,
+    attemptLimit: 1,
+    reservePerAnalysis: RESERVE_PER_ANALYSIS,
   });
   const controller = new LiveController({
     clock: config.clock,
@@ -107,15 +114,26 @@ export async function runLiveControls(
     credentialPresent: () => true,
     ledger,
   });
-  const detector = new RealDetector({
-    client: controller.wrap((systemPrompt, userMessage, signal) =>
-      budgeted(systemPrompt, userMessage, signal).catch((error: unknown) => {
-        throw config.classify(error) ?? error;
-      }),
-    ),
-    adrsFor: () => [],
-    clock: config.clock,
-    maxTypes: MAX_LIVE_TYPES,
+  const detector = new BackgroundDetector({
+    mock: new MockDetector({ timers: config.clock, delayMs: 0 }),
+    real: new RealDetector({
+      client: controller.wrap((systemPrompt, userMessage, signal) =>
+        budgeted(systemPrompt, userMessage, signal).catch((error: unknown) => {
+          throw config.classify(error) ?? error;
+        }),
+      ),
+      adrsFor: () => [],
+      clock: config.clock,
+      maxTypes: MAX_LIVE_TYPES,
+    }),
+    mode: 'real',
+    liveCalls: () => {
+      const gate = controller.gate();
+      return gate.reason === undefined
+        ? { permitted: true }
+        : { permitted: false, reason: GATE_REASON_TEXT[gate.reason] };
+    },
+    liveSession: () => controller.begin(),
   });
 
   const steps: ControlsStep[] = [];
@@ -136,41 +154,44 @@ export async function runLiveControls(
       },
       new AbortController().signal,
     );
+    // Lets the analysis give back its reservation before the next step is admitted.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    ledger.invalidate();
     const step: ControlsStep = {
       name,
       outcome: outcomeOf(result),
       requests: state.sent - before,
-      ledgerUsed: ledger.used(),
+      attemptsUsed: ledger.view().attemptsUsed,
       gate: controller.gate().reason ?? 'open',
     };
     steps.push(step);
     return step;
   };
 
+  const result = (
+    stoppedBy?: LiveControlsResult['stoppedBy'],
+  ): LiveControlsResult => ({
+    credential: 'present',
+    steps,
+    requests: state.sent,
+    refused: state.refused,
+    ...(stoppedBy !== undefined && { stoppedBy }),
+  });
+
   try {
-    const first = await run('one-type', config.fixtures.oneType, 1);
-    if (first.gate === 'paused' || state.rateLimited) {
+    // First, while the one attempt is still free: admitted, but skipped before any request.
+    await run('four-types', config.fixtures.fourTypes, 1);
+    const paid = await run('one-type', config.fixtures.oneType, 2);
+    if (paid.gate === 'paused' || state.rateLimited) {
       return result('rate-limit');
     }
-    if (first.gate === 'credential-invalid') {
+    if (paid.gate === 'credential-invalid') {
       return result('credential-invalid');
     }
-    await run('four-types', config.fixtures.fourTypes, 2);
     await run('over-limit', config.fixtures.secondOneType, 3);
     return result();
   } finally {
     controller.dispose();
-  }
-
-  function result(
-    stoppedBy?: LiveControlsResult['stoppedBy'],
-  ): LiveControlsResult {
-    return {
-      credential: 'present',
-      steps,
-      requests: state.sent,
-      refused: state.refused,
-      ...(stoppedBy !== undefined && { stoppedBy }),
-    };
+    detector.dispose();
   }
 }

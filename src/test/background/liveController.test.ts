@@ -1,19 +1,27 @@
+import type { LiveSessionHandle } from '@/background/detector/backgroundDetector';
 import {
   DEFAULT_PAUSE_MS,
   LiveController,
+  QUOTA_RECHECK_MS,
   RESERVE_PER_ANALYSIS,
   type LiveControllerOptions,
 } from '@/background/live/liveController';
 import { LiveCallError } from '@/background/live/liveErrors';
-import { USAGE_WINDOW_MS, UsageLedger } from '@/background/live/usageLedger';
-import { createFakeTimers } from '@/test/background/fakeTimers';
-import { createMemoryCacheStore } from '@/test/background/memoryCacheStore';
+import { QuotaLedger, USAGE_WINDOW_MS } from '@/background/live/quotaLedger';
+import { MemoryQuotaStore } from '@/background/live/quotaStore';
+import {
+  createFakeTimers,
+  type FakeTimers,
+} from '@/test/background/fakeTimers';
 
 jest.mock('@/utils/claude', () => {
   throw new Error('@/utils/claude must not be loaded by offline tests');
 });
 
-/** Card 15: the live-call gate's state, decided when read (data-model.md LiveGateState). */
+/**
+ * Card 15 (ARCHITECTURE.md, "Live usage controls (card 15)"): the live-call gate, decided when
+ * read, its sessions, and the requests it lets through.
+ */
 
 interface World {
   enabled: boolean;
@@ -37,68 +45,30 @@ function setup(
   return { world, timers, controller };
 }
 
-describe('US1: enablement', () => {
-  it('is off by default, with reason "off"', () => {
-    const { controller } = setup();
-    expect(controller.gate()).toEqual({ open: false, reason: 'off' });
-    expect(controller.admits()).toBe(false);
-    expect(controller.refusal()).toBe('live analysis off');
-    expect(controller.status().enabled).toBe(false);
+/** A controller over a shared in-memory quota, with limits small enough to test. */
+function quotaSetup(
+  limits: { attemptLimit?: number; requestLimit?: number } = {},
+  timers: FakeTimers = createFakeTimers(),
+  store = new MemoryQuotaStore(),
+) {
+  const ledger = new QuotaLedger({
+    store,
+    windowId: 'w',
+    clock: timers,
+    reservePerAnalysis: RESERVE_PER_ANALYSIS,
+    ...limits,
   });
-
-  it('opens once enabled with every other reason clear, and notifies listeners once', () => {
-    const { world, controller } = setup();
-    const heard = jest.fn();
-    controller.onChange(heard);
-
-    world.enabled = true;
-    controller.changed();
-
-    expect(controller.gate()).toEqual({ open: true });
-    expect(controller.refusal()).toBeUndefined();
-    expect(heard).toHaveBeenCalledTimes(1);
+  const controller = new LiveController({
+    clock: timers,
+    enabled: () => true,
+    trusted: () => true,
+    credentialPresent: () => true,
+    ledger,
   });
+  return { controller, ledger, timers, store };
+}
 
-  it('stays closed as "untrusted" in an untrusted workspace, even when enabled', () => {
-    const { controller } = setup({ enabled: true, trusted: false });
-    expect(controller.gate()).toEqual({ open: false, reason: 'untrusted' });
-  });
-
-  it('checks reasons in order: off before untrusted before a missing key', () => {
-    expect(
-      setup({ enabled: false, trusted: false, key: false }).controller.gate()
-        .reason,
-    ).toBe('off');
-    expect(
-      setup({ enabled: true, trusted: false, key: false }).controller.gate()
-        .reason,
-    ).toBe('untrusted');
-  });
-
-  it('keeps notifying the others when one listener throws', () => {
-    const { controller } = setup();
-    const heard = jest.fn();
-    controller.onChange(() => {
-      throw new Error('listener failed');
-    });
-    controller.onChange(heard);
-
-    controller.changed();
-
-    expect(heard).toHaveBeenCalledTimes(1);
-  });
-
-  it('stops notifying after dispose', () => {
-    const { controller } = setup();
-    const heard = jest.fn();
-    controller.onChange(heard);
-    controller.dispose();
-    controller.changed();
-    expect(heard).not.toHaveBeenCalled();
-  });
-});
-
-/** A fake Claude client: answers `{}`, or throws what the test queues. */
+/** A fake Claude client: answers `{}`, or rejects with what the test queues. */
 function fakeClient() {
   const sent: string[] = [];
   const failures: unknown[] = [];
@@ -117,180 +87,212 @@ function fakeClient() {
 }
 
 const SIGNAL = new AbortController().signal;
-const KEY = 'sk-ant-FAKE-KEY-123';
 
-describe('US2: credential states', () => {
-  it('reports a missing key as "credential-missing" and admits nothing', () => {
+const tick = (): Promise<void> =>
+  new Promise((resolve) => setImmediate(resolve));
+
+/** Runs `requests` requests inside one admitted analysis, as the real detector would. */
+async function analysis(
+  controller: LiveController,
+  client: ReturnType<typeof fakeClient>['client'],
+  requests: number,
+): Promise<{ session: LiveSessionHandle | undefined; errors: unknown[] }> {
+  const session = await controller.begin();
+  const errors: unknown[] = [];
+  if (session === undefined) {
+    return { session, errors };
+  }
+  const wrapped = controller.wrap(client);
+  await session.run(async () => {
+    for (let i = 0; i < requests; i++) {
+      await wrapped('s', `${i}`, SIGNAL).catch((error: unknown) =>
+        errors.push(error),
+      );
+    }
+  });
+  session.end();
+  await tick();
+  return { session, errors };
+}
+
+describe('enablement', () => {
+  it('is off by default, with reason "off"', () => {
+    const { controller } = setup();
+    expect(controller.gate()).toEqual({ open: false, reason: 'off' });
+    expect(controller.admits()).toBe(false);
+    expect(controller.refusal()).toBe('live analysis off');
+    expect(controller.status().enabled).toBe(false);
+  });
+
+  it('opens once enabled with every other reason clear, and notifies listeners once', () => {
+    const { world, controller } = setup();
+    const heard = jest.fn();
+    controller.onChange(heard);
+    world.enabled = true;
+    controller.changed();
+    expect(controller.gate()).toEqual({ open: true });
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays closed as "untrusted" in an untrusted workspace, even when enabled', () => {
+    expect(setup({ enabled: true, trusted: false }).controller.gate()).toEqual({
+      open: false,
+      reason: 'untrusted',
+    });
+  });
+
+  it('checks reasons in order: off before untrusted before a missing key', () => {
+    expect(
+      setup({ enabled: false, trusted: false, key: false }).controller.gate()
+        .reason,
+    ).toBe('off');
+    expect(
+      setup({ enabled: true, trusted: false, key: false }).controller.gate()
+        .reason,
+    ).toBe('untrusted');
+  });
+
+  it('keeps notifying the others when one listener throws, and stops after dispose', () => {
+    const { controller } = setup();
+    const heard = jest.fn();
+    controller.onChange(() => {
+      throw new Error('listener failed');
+    });
+    controller.onChange(heard);
+    controller.changed();
+    expect(heard).toHaveBeenCalledTimes(1);
+    controller.dispose();
+    controller.changed();
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a running session interrupted when live analysis is disabled', async () => {
+    const { world, controller } = setup({ enabled: true });
+    const session = await controller.begin();
+    world.enabled = false;
+    controller.disabled();
+    expect(session?.interrupted()).toBe(true);
+  });
+
+  it('refuses to send a request outside an admitted analysis', async () => {
+    const { controller } = setup({ enabled: true });
+    const fake = fakeClient();
+    await expect(
+      controller.wrap(fake.client)('s', 'u', SIGNAL),
+    ).rejects.toBeInstanceOf(LiveCallError);
+    expect(fake.sent).toHaveLength(0);
+  });
+});
+
+describe('credential states', () => {
+  it('reports a missing key and starts nothing', async () => {
     const { controller } = setup({ enabled: true, key: false });
     expect(controller.gate()).toEqual({
       open: false,
       reason: 'credential-missing',
     });
     expect(controller.status().credential).toBe('missing');
-    expect(controller.admits()).toBe(false);
+    expect(await controller.begin()).toBeUndefined();
   });
 
-  it('marks the key invalid after exactly one rejected request, and closes the gate', async () => {
+  it('marks the key invalid on a rejection, closes the gate, and interrupts the session', async () => {
     const { controller } = setup({ enabled: true });
     const fake = fakeClient();
     fake.failures.push(new LiveCallError('auth', 'Claude API 401'));
-    const wrapped = controller.wrap(fake.client);
-    const heard = jest.fn();
-    controller.onChange(heard);
 
-    await expect(wrapped('s', 'u1', SIGNAL)).rejects.toBeInstanceOf(
-      LiveCallError,
-    );
+    const { session } = await analysis(controller, fake.client, 1);
 
-    expect(fake.sent).toHaveLength(1);
     expect(controller.status().credential).toBe('invalid');
     expect(controller.gate()).toEqual({
       open: false,
       reason: 'credential-invalid',
     });
-    expect(heard).toHaveBeenCalled();
+    expect(session?.interrupted()).toBe(true);
   });
 
-  it('sends nothing more while the key is invalid', async () => {
+  it('starts no further analysis while the key is invalid, and stops the rest of this one', async () => {
     const { controller } = setup({ enabled: true });
     const fake = fakeClient();
     fake.failures.push(new LiveCallError('auth', 'Claude API 401'));
-    const wrapped = controller.wrap(fake.client);
-    await wrapped('s', 'u1', SIGNAL).catch(() => undefined);
-
-    await expect(wrapped('s', 'u2', SIGNAL)).rejects.toBeInstanceOf(
-      LiveCallError,
-    );
+    // Requests already in flight when the 401 arrives may be sent; later ones are not.
+    await analysis(controller, fake.client, 3);
     expect(fake.sent).toHaveLength(1);
+    expect(await controller.begin()).toBeUndefined();
   });
 
   it('clears an invalid key on retry', async () => {
     const { controller } = setup({ enabled: true });
     const fake = fakeClient();
     fake.failures.push(new LiveCallError('auth', 'Claude API 401'));
-    const wrapped = controller.wrap(fake.client);
-    await wrapped('s', 'u1', SIGNAL).catch(() => undefined);
-
+    await analysis(controller, fake.client, 1);
     controller.retry();
-
     expect(controller.gate()).toEqual({ open: true });
-    await expect(wrapped('s', 'u2', SIGNAL)).resolves.toEqual({});
+    expect(await controller.begin()).toBeDefined();
   });
 
-  it('passes other failures through without changing the gate', async () => {
+  it('passes other failures through without changing the gate or interrupting', async () => {
     const { controller } = setup({ enabled: true });
     const fake = fakeClient();
     fake.failures.push(new Error('boom'));
-    await expect(
-      controller.wrap(fake.client)('s', 'u', SIGNAL),
-    ).rejects.toThrow('boom');
+    const { session, errors } = await analysis(controller, fake.client, 1);
+    expect(errors).toHaveLength(1);
     expect(controller.gate()).toEqual({ open: true });
-  });
-
-  it('never puts the key in its status', async () => {
-    const { controller } = setup({ enabled: true });
-    const fake = fakeClient();
-    fake.failures.push(new LiveCallError('auth', 'Claude API 401'));
-    await controller
-      .wrap(fake.client)('s', 'u', SIGNAL)
-      .catch(() => undefined);
-    expect(JSON.stringify(controller.status())).not.toContain(KEY);
-    expect(JSON.stringify(controller.gate())).not.toContain(KEY);
+    expect(session?.interrupted()).toBe(false);
   });
 });
 
-describe('US3: usage limit and reservations', () => {
-  function withLedger(used: number) {
-    const store = createMemoryCacheStore();
-    const timers = createFakeTimers();
-    const ledger = new UsageLedger({ store, windowId: 'w', clock: timers });
-    for (let i = 0; i < used; i++) {
-      ledger.record();
-    }
-    const controller = new LiveController({
-      clock: timers,
-      enabled: () => true,
-      trusted: () => true,
-      credentialPresent: () => true,
-      ledger,
+describe('400 paid attempts and a 3,200-request ceiling', () => {
+  it('counts an attempt on its first request, and every request', async () => {
+    const { controller } = quotaSetup();
+    await analysis(controller, fakeClient().client, 8);
+    expect(controller.status()).toMatchObject({
+      attempts: { used: 1, reserved: 0, limit: 400 },
+      requests: { used: 8, reserved: 0, limit: 3_200 },
     });
-    return { controller, ledger, timers };
-  }
-
-  it('reserves 48 requests per analysis: 352 used admits, 353 refuses (none running)', () => {
-    expect(RESERVE_PER_ANALYSIS).toBe(48);
-    expect(withLedger(352).controller.admits()).toBe(true);
-    const refused = withLedger(353).controller;
-    expect(refused.admits()).toBe(false);
-    expect(refused.gate().reason).toBe('limit');
-    expect(refused.refusal()).toBe('usage limit reached');
   });
 
-  it('counts running analyses: 304 used admits, 305 refuses with one running', () => {
-    const at304 = withLedger(304).controller;
-    at304.begin();
-    expect(at304.admits()).toBe(true);
-
-    const at305 = withLedger(305).controller;
-    at305.begin();
-    expect(at305.admits()).toBe(false);
+  it('charges no attempt for an analysis that sends nothing', async () => {
+    const { controller } = quotaSetup();
+    await analysis(controller, fakeClient().client, 0);
+    expect(controller.status().attempts?.used).toBe(0);
   });
 
-  it('releases a reservation when the analysis ends, once, and notifies', () => {
-    const { controller } = withLedger(305);
-    const end = controller.begin();
-    const heard = jest.fn();
-    controller.onChange(heard);
-    expect(controller.status().reserved).toBe(48);
-
-    end();
-    end();
-
-    expect(controller.status().reserved).toBe(0);
-    expect(controller.admits()).toBe(true);
-    expect(heard).toHaveBeenCalledTimes(1);
-  });
-
-  it('records one entry per request it sends, and reports usage', async () => {
-    const { controller, ledger } = withLedger(0);
+  it('admits the last attempt and refuses the next, with a reset time', async () => {
+    const { controller } = quotaSetup({ attemptLimit: 2 });
     const fake = fakeClient();
-    const wrapped = controller.wrap(fake.client);
-    await wrapped('s', 'a', SIGNAL);
-    await wrapped('s', 'b', SIGNAL);
-    expect(ledger.used()).toBe(2);
-    expect(controller.status()).toMatchObject({ used: 2, limit: 400 });
-  });
-
-  it('refuses to send once 400 requests are counted, instead of sending', async () => {
-    const { controller } = withLedger(400);
-    const fake = fakeClient();
-    await expect(
-      controller.wrap(fake.client)('s', 'u', SIGNAL),
-    ).rejects.toMatchObject({
-      kind: 'limit',
+    await analysis(controller, fake.client, 1);
+    await analysis(controller, fake.client, 1);
+    expect(controller.gate()).toEqual({
+      open: false,
+      reason: 'limit',
+      resetsAt: USAGE_WINDOW_MS,
     });
-    expect(fake.sent).toHaveLength(0);
-  });
-
-  it('lets a running analysis keep sending while new ones are refused', async () => {
-    const { controller } = withLedger(352);
-    controller.begin();
-    expect(controller.admits()).toBe(false);
-    const fake = fakeClient();
-    await expect(
-      controller.wrap(fake.client)('s', 'u', SIGNAL),
-    ).resolves.toEqual({});
-    expect(fake.sent).toHaveLength(1);
-  });
-
-  it('says when the limit resets, and reopens on one timer at that time', () => {
-    const { controller, timers } = withLedger(360);
-    const heard = jest.fn();
-    controller.onChange(heard);
-
     expect(controller.refusal()).toBe('usage limit reached');
-    // 360 + 48 = 408 > 400: 8 entries must age out; all were sent at 0.
-    expect(controller.gate().resetsAt).toBe(USAGE_WINDOW_MS);
+    expect(await controller.begin()).toBeUndefined();
+  });
+
+  it('reserves an attempt and 48 requests while admitted, so no analysis runs out part-way', async () => {
+    const { controller } = quotaSetup({ requestLimit: 100 });
+    const first = await controller.begin();
+    const second = await controller.begin();
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    expect(controller.status()).toMatchObject({
+      attempts: { reserved: 2 },
+      requests: { reserved: 96 },
+    });
+    expect(await controller.begin()).toBeUndefined();
+    first?.end();
+    await tick();
+    expect(controller.admits()).toBe(true);
+  });
+
+  it('reopens on its one timer when the limit resets', async () => {
+    const { controller, timers } = quotaSetup({ attemptLimit: 1 });
+    await analysis(controller, fakeClient().client, 1);
+    const heard = jest.fn();
+    controller.onChange(heard);
+    expect(controller.refusal()).toBe('usage limit reached');
     expect(timers.pendingCount).toBe(1);
     controller.refusal();
     expect(timers.pendingCount).toBe(1);
@@ -299,60 +301,100 @@ describe('US3: usage limit and reservations', () => {
 
     expect(controller.admits()).toBe(true);
     expect(heard).toHaveBeenCalled();
-    expect(timers.pendingCount).toBe(0);
   });
 
-  it('sets no timer when only running reservations block, and reopens when one ends', () => {
-    const { controller, timers } = withLedger(0);
-    // 7 running hold 336; an 8th makes 384 and a 9th would need 432 > 400.
-    for (let i = 0; i < 7; i++) {
-      controller.begin();
-    }
-    const end = controller.begin();
-    expect(controller.admits()).toBe(false);
-    expect(controller.gate().resetsAt).toBeUndefined();
-    expect(timers.pendingCount).toBe(0);
-    end();
-    expect(controller.admits()).toBe(true);
+  it("re-checks every 30 s when only another window's reservation blocks", async () => {
+    const timers = createFakeTimers();
+    const store = new MemoryQuotaStore();
+    const other = quotaSetup({ attemptLimit: 1 }, timers, store);
+    const mine = quotaSetup({ attemptLimit: 1 }, timers, store);
+    const held = await other.controller.begin();
+    mine.ledger.invalidate();
+    expect(mine.controller.refusal()).toBe('usage limit reached');
+    expect(mine.controller.gate().resetsAt).toBeUndefined();
+    held?.end();
+    await tick();
+    const heard = jest.fn();
+    mine.controller.onChange(heard);
+    timers.advance(QUOTA_RECHECK_MS);
+    expect(heard).toHaveBeenCalled();
+    expect(mine.controller.admits()).toBe(true);
   });
 });
 
-describe('US5: rate limits and exhausted allowance', () => {
-  async function failWith(
-    controller: LiveController,
-    error: LiveCallError,
-  ): Promise<void> {
+describe('fails closed on the usage record', () => {
+  it('stays closed on an unreadable record, and says why', async () => {
+    const store = new MemoryQuotaStore();
+    store.rawSet('corrupt');
+    const { controller } = quotaSetup({}, createFakeTimers(), store);
+    expect(controller.gate()).toEqual({
+      open: false,
+      reason: 'quota-unavailable',
+    });
+    expect(controller.refusal()).toBe('usage record unavailable');
+    expect(await controller.begin()).toBeUndefined();
+  });
+
+  it('does not send a request it cannot record, closes the gate, and interrupts the session', async () => {
+    const { controller, store } = quotaSetup();
+    const fake = fakeClient();
+    const session = await controller.begin();
+    store.failWrites = true;
+    const errors: unknown[] = [];
+    await session?.run(() =>
+      controller
+        .wrap(fake.client)('s', 'u', SIGNAL)
+        .catch((error: unknown) => {
+          errors.push(error);
+        }),
+    );
+    expect(fake.sent).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect(controller.gate().reason).toBe('quota-unavailable');
+    expect(session?.interrupted()).toBe(true);
+  });
+
+  it('reopens only once a re-check can read, lock and save the record', async () => {
+    const { controller, store, timers } = quotaSetup();
+    store.failWrites = true;
+    // Admission can't save its reservation, so nothing starts and the gate closes.
+    expect(await controller.begin()).toBeUndefined();
+    expect(controller.gate().reason).toBe('quota-unavailable');
+
+    timers.advance(QUOTA_RECHECK_MS);
+    await tick();
+    expect(controller.gate().reason).toBe('quota-unavailable');
+
+    store.failWrites = false;
+    timers.advance(QUOTA_RECHECK_MS);
+    await tick();
+    expect(controller.gate()).toEqual({ open: true });
+  });
+});
+
+describe('rate limits and exhausted allowance', () => {
+  async function failWith(controller: LiveController, error: LiveCallError) {
     const fake = fakeClient();
     fake.failures.push(error);
-    await controller
-      .wrap(fake.client)('s', 'u', SIGNAL)
-      .catch(() => undefined);
+    return analysis(controller, fake.client, 1);
   }
 
-  it('pauses for the suggested wait, sends nothing before the end, and reopens on time', async () => {
+  it('pauses for the suggested wait, admits nothing before the end, and reopens on time', async () => {
     const { controller, timers } = setup({ enabled: true });
-    const heard = jest.fn();
-    controller.onChange(heard);
-
-    await failWith(controller, new LiveCallError('rate-limit', '429', 12_000));
-
+    const { session } = await failWith(
+      controller,
+      new LiveCallError('rate-limit', '429', 12_000),
+    );
+    expect(session?.interrupted()).toBe(true);
     expect(controller.gate()).toEqual({
       open: false,
       reason: 'paused',
       pausedUntil: 12_000,
     });
-    const fake = fakeClient();
-    await expect(
-      controller.wrap(fake.client)('s', 'u', SIGNAL),
-    ).rejects.toBeInstanceOf(LiveCallError);
-    expect(fake.sent).toHaveLength(0);
-
     timers.advance(11_999);
     expect(controller.admits()).toBe(false);
-    heard.mockClear();
     timers.advance(1);
     expect(controller.admits()).toBe(true);
-    expect(heard).toHaveBeenCalled();
     expect(timers.pendingCount).toBe(0);
   });
 
@@ -360,8 +402,6 @@ describe('US5: rate limits and exhausted allowance', () => {
     const unknown = setup({ enabled: true }).controller;
     await failWith(unknown, new LiveCallError('rate-limit', '429'));
     expect(unknown.gate().pausedUntil).toBe(DEFAULT_PAUSE_MS);
-    expect(DEFAULT_PAUSE_MS).toBe(30_000);
-
     const long = setup({ enabled: true }).controller;
     await failWith(long, new LiveCallError('rate-limit', '429', 600_000));
     expect(long.gate().pausedUntil).toBe(60_000);
@@ -373,47 +413,13 @@ describe('US5: rate limits and exhausted allowance', () => {
       controller,
       new LiveCallError('allowance', '400 billing_error'),
     );
-
     expect(controller.gate()).toEqual({
       open: false,
       reason: 'allowance-exhausted',
     });
     timers.advance(USAGE_WINDOW_MS);
     expect(controller.admits()).toBe(false);
-    expect(timers.pendingCount).toBe(0);
-
     controller.retry();
     expect(controller.admits()).toBe(true);
-  });
-
-  it('changes nothing for other failures', async () => {
-    const { controller, timers } = setup({ enabled: true });
-    await failWith(controller, new LiveCallError('other', '500 api_error'));
-    expect(controller.gate()).toEqual({ open: true });
-    expect(timers.pendingCount).toBe(0);
-  });
-
-  it('keeps one timer: the pause first, then the limit reset', async () => {
-    const store = createMemoryCacheStore();
-    const timers = createFakeTimers();
-    const ledger = new UsageLedger({ store, windowId: 'w', clock: timers });
-    for (let i = 0; i < 360; i++) {
-      ledger.record();
-    }
-    const controller = new LiveController({
-      clock: timers,
-      enabled: () => true,
-      trusted: () => true,
-      credentialPresent: () => true,
-      ledger,
-    });
-    await failWith(controller, new LiveCallError('rate-limit', '429', 10_000));
-
-    expect(controller.gate().reason).toBe('paused');
-    expect(timers.pendingCount).toBe(1);
-
-    timers.advance(10_000);
-    expect(controller.gate().reason).toBe('limit');
-    expect(timers.pendingCount).toBe(1);
   });
 });

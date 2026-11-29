@@ -1,3 +1,4 @@
+import * as path from 'path';
 import { performance } from 'perf_hooks';
 import * as vscode from 'vscode';
 
@@ -23,9 +24,11 @@ import {
   LiveController,
   MAX_LIVE_TYPES,
   modeAdmission,
+  RESERVE_PER_ANALYSIS,
   type LiveGateReason,
 } from '@/background/live/liveController';
-import { UsageLedger } from '@/background/live/usageLedger';
+import { FileQuotaStore } from '@/background/live/fileQuotaStore';
+import { QuotaLedger } from '@/background/live/quotaLedger';
 import type { Clock } from '@/background/scheduler/clock';
 import {
   DEFAULT_COOLDOWN_MS,
@@ -183,11 +186,16 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
       context.workspaceState.get<unknown>(LIVE_ENABLED_KEY) === true,
     trusted: () => vscode.workspace.isTrusted,
     credentialPresent,
-    // Machine-wide and kept across restarts; each window writes only its own key.
-    ledger: new UsageLedger({
-      store: context.globalState,
+    // One locked file in the extension's global storage, which every window of this user on
+    // this machine shares, so admission is atomic across windows and survives restarts.
+    ledger: new QuotaLedger({
+      store: new FileQuotaStore({
+        file: path.join(context.globalStorageUri.fsPath, 'live-quota.json'),
+        clock: realClock,
+      }),
       windowId: vscode.env.sessionId,
       clock: realClock,
+      reservePerAnalysis: RESERVE_PER_ANALYSIS,
     }),
   });
   // Card 14: the same detection core as the manual command. Its client is bound only here.
@@ -349,8 +357,10 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
     async () => {
       await context.workspaceState.update(LIVE_ENABLED_KEY, true);
       live.changed();
+      // An explicit action: content interrupted twice gets one more retry.
+      scheduler.requeueInterrupted();
       void vscode.window.showInformationMessage(
-        'Technical Credit: live background analysis is on for this workspace.',
+        'Technical Credit: live background analysis is on for this workspace. Waiting files may now be analysed, which is billed.',
       );
     },
   );
@@ -358,20 +368,26 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
     'technicalcredit.disableLiveAnalysis',
     async () => {
       await context.workspaceState.update(LIVE_ENABLED_KEY, false);
-      live.changed();
-      // Stops spending at once: running analyses are cancelled, never cached.
-      scheduler.cancelRunning();
+      live.disabled();
+      // Stops spending at once: analyses that started in real mode are cancelled, never cached;
+      // their content is kept for one retry when live analysis is enabled again.
+      detector.cancelLive();
       void vscode.window.showInformationMessage(
         'Technical Credit: live background analysis is off for this workspace.',
       );
     },
   );
-  // After fixing a key: reload it, clear a rejected-key state, and let waiting work go on.
+  // After fixing a key or the account: reload the key, clear a rejected-key or exhausted state,
+  // re-check the usage record, and let waiting work go on. That work may be billed.
   const retryLive = vscode.commands.registerCommand(
     'technicalcredit.retryLiveAnalysis',
     () => {
       reloadCredential();
       live.retry();
+      scheduler.requeueInterrupted();
+      void vscode.window.showInformationMessage(
+        'Technical Credit: retrying live background analysis. Waiting files may now be analysed, which is billed.',
+      );
     },
   );
   const trustGranted = vscode.workspace.onDidGrantWorkspaceTrust(() =>

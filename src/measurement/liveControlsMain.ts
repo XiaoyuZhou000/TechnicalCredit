@@ -98,7 +98,7 @@ async function main(): Promise<void> {
   fs.writeFileSync(OUTPUT, `${JSON.stringify(record, null, 2)}\n`);
   for (const step of result.steps) {
     console.log(
-      `${step.name}: ${step.outcome}, ${step.requests} requests, ledger ${step.ledgerUsed}, gate ${step.gate}`,
+      `${step.name}: ${step.outcome}, ${step.requests} requests, attempts ${step.attemptsUsed}, gate ${step.gate}`,
     );
   }
   console.log(

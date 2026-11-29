@@ -17,9 +17,11 @@ import { BackgroundDetector } from '@/background/detector/backgroundDetector';
 import {
   LiveController,
   modeAdmission,
+  RESERVE_PER_ANALYSIS,
 } from '@/background/live/liveController';
 import { LiveCallError } from '@/background/live/liveErrors';
-import { USAGE_WINDOW_MS, UsageLedger } from '@/background/live/usageLedger';
+import { QuotaLedger, USAGE_WINDOW_MS } from '@/background/live/quotaLedger';
+import { MemoryQuotaStore } from '@/background/live/quotaStore';
 import { Scheduler, type Admission } from '@/background/scheduler/scheduler';
 import { createFakeTimers } from '@/test/background/fakeTimers';
 import { createMemoryCacheStore } from '@/test/background/memoryCacheStore';
@@ -29,7 +31,8 @@ jest.mock('@/utils/claude', () => {
 });
 
 /*
- * Card 15, contract §1: the scheduler asks an admission check before taking a call slot. Refused
+ * Card 15 (ARCHITECTURE.md, scheduler rule 11 and "Live usage controls (card 15)"): the scheduler
+ * asks an admission check before taking a call slot. Refused
  * work waits in card 11's slot queue with no timer, keeps only the latest pending content, and
  * drains in order once the admission changes. Cache answers never wait for it.
  */
@@ -155,7 +158,7 @@ function setup(
   return { scheduler, detector, cache, lines, timers };
 }
 
-describe('scheduler admission (card 15, contract §1)', () => {
+describe('scheduler admission (card 15, scheduler rule 11)', () => {
   it('holds refused work in the queue with waitingFor "live", logs why, and sets no timer', () => {
     const admission = new FakeAdmission('off');
     const { scheduler, detector, lines, timers } = setup(admission);
@@ -271,40 +274,113 @@ describe('scheduler admission (card 15, contract §1)', () => {
   });
 });
 
-describe('Scheduler.cancelRunning (card 15)', () => {
-  it('cancels running requests, caches nothing, starts a cooldown and keeps pending work', async () => {
-    const { scheduler, detector, cache, lines, timers } = setup(undefined, {
-      cooldownMs: 10_000,
-    });
-    const a = snap('A', 'a', 1);
-    scheduler.submit(a);
-    const next = snap('A', 'b', 2);
-    scheduler.submit(next);
+describe('keeping content the live gate stopped (card 15, scheduler rule 11)', () => {
+  const skippedLive: DetectorResult = {
+    ok: false,
+    failure: { kind: 'skipped', reason: 'live-disabled' },
+  };
+  const interrupted: DetectorResult = {
+    ok: false,
+    failure: { kind: 'failed', message: '429', gateClosed: true },
+  };
+  const failed: DetectorResult = {
+    ok: false,
+    failure: { kind: 'failed', message: 'boom' },
+  };
 
-    scheduler.cancelRunning();
+  /** Starts A with the gate open, then closes it before A settles with `result`. */
+  async function runThenClose(result: DetectorResult) {
+    const admission = new FakeAdmission(undefined);
+    const run = setup(admission);
+    const a = snap('A', 'a');
+    run.scheduler.submit(a);
+    admission.reason = 'rate limited';
+    run.detector.calls[0].resolve(result);
     await settle();
+    return { ...run, admission, a };
+  }
 
-    expect(detector.calls[0].signal.aborted).toBe(true);
-    expect(lines.some((l) => l.includes('scripted cancelled #1'))).toBe(true);
-    expect(cache.lookup(identityOf(a)).hit).toBe(false);
-    const state = scheduler.fileState(W, a.fileUri);
-    expect(state?.active).toBeUndefined();
-    expect(state?.lastSettledAt).toBe(0);
-    expect(state?.pending?.version).toBe(2);
-    expect(state?.waitingFor).toBe('cooldown');
-
-    timers.advance(10_000);
-    expect(detector.analysed()).toEqual([a.content, next.content]);
+  it('keeps the content of a live-disabled skip and runs it when the gate reopens', async () => {
+    const { scheduler, detector, admission, a } =
+      await runThenClose(skippedLive);
+    expect(scheduler.fileState(W, a.fileUri)?.waitingFor).toBe('live');
+    admission.set(undefined);
+    expect(detector.analysed()).toEqual([a.content, a.content]);
   });
 
-  it('keeps accepting work after cancelling', async () => {
-    const { scheduler, detector } = setup(undefined);
-    scheduler.submit(snap('A', 'a'));
-    scheduler.cancelRunning();
+  it('retries an interrupted run once when the gate reopens', async () => {
+    const { scheduler, detector, admission, a, lines } =
+      await runThenClose(interrupted);
+    expect(
+      lines.some((l) => l.includes('pending kept for one retry (live closed)')),
+    ).toBe(true);
+    expect(scheduler.fileState(W, a.fileUri)?.waitingFor).toBe('live');
+    admission.set(undefined);
+    expect(detector.calls).toHaveLength(2);
+  });
+
+  it('does not loop: a retry interrupted again waits for an edit or an explicit re-arm', async () => {
+    const { scheduler, detector, admission, a } =
+      await runThenClose(interrupted);
+    admission.set(undefined);
+    admission.reason = 'rate limited';
+    detector.calls[1].resolve(interrupted);
     await settle();
 
-    scheduler.submit(snap('B', 'b'));
+    expect(scheduler.fileState(W, a.fileUri)).toMatchObject({
+      interrupted: { version: 1 },
+    });
+    expect(scheduler.fileState(W, a.fileUri)?.pending).toBeUndefined();
+    admission.set(undefined);
     expect(detector.calls).toHaveLength(2);
+
+    scheduler.requeueInterrupted();
+    expect(detector.calls).toHaveLength(3);
+  });
+
+  it('lets a new edit replace interrupted content', async () => {
+    const { scheduler, detector, admission } = await runThenClose(interrupted);
+    admission.set(undefined);
+    admission.reason = 'rate limited';
+    detector.calls[1].resolve(interrupted);
+    await settle();
+    admission.reason = undefined;
+
+    const edited = snap('A', 'edited', 2);
+    scheduler.submit(edited);
+
+    expect(scheduler.fileState(W, edited.fileUri)?.interrupted).toBeUndefined();
+    expect(detector.analysed()[2]).toBe(edited.content);
+  });
+
+  it('never keeps an ordinary failure', async () => {
+    const { scheduler, detector, admission, a } = await runThenClose(failed);
+    expect(scheduler.fileState(W, a.fileUri)?.pending).toBeUndefined();
+    admission.set(undefined);
+    expect(detector.calls).toHaveLength(1);
+  });
+
+  it('runs newer pending content instead of the interrupted content', async () => {
+    const admission = new FakeAdmission(undefined);
+    const { scheduler, detector } = setup(admission);
+    scheduler.submit(snap('A', 'a', 1));
+    const newer = snap('A', 'b', 2);
+    scheduler.submit(newer);
+    detector.calls[0].resolve(interrupted);
+    await settle();
+    expect(detector.analysed()).toEqual([
+      snap('A', 'a', 1).content,
+      newer.content,
+    ]);
+  });
+
+  it('drops kept content when the file closes', async () => {
+    const { scheduler, detector, admission, a } =
+      await runThenClose(interrupted);
+    scheduler.closed({ workspaceId: W, fileUri: a.fileUri, observedAt: 0 });
+    admission.set(undefined);
+    scheduler.requeueInterrupted();
+    expect(detector.calls).toHaveLength(1);
   });
 });
 
@@ -332,6 +408,7 @@ function liveSetup(
         ? { permitted: true }
         : { permitted: false, reason: gate.reason ?? 'closed' };
     },
+    liveSession: () => controller.begin(),
   });
   const lines: string[] = [];
   const cache = new ResultCache({
@@ -354,11 +431,12 @@ function liveSetup(
   const enable = (): void => {
     world.enabled = true;
     controller.changed();
+    scheduler.requeueInterrupted();
   };
   const disable = (): void => {
     world.enabled = false;
-    controller.changed();
-    scheduler.cancelRunning();
+    controller.disabled();
+    detector.cancelLive();
   };
   return {
     world,
@@ -371,17 +449,25 @@ function liveSetup(
     lines,
     enable,
     disable,
+    timers,
   };
 }
 
 const twenty = (): FileSnapshot[] =>
   Array.from({ length: 20 }, (_, i) => snap(`F${i}`, `f${i}`));
 
-describe('US1: live analysis is off until enabled (card 15)', () => {
-  it('makes no real call for 20 open files while off (SC-001)', () => {
+/** Lets settlements chain through, however many there are. */
+async function settleAll(): Promise<void> {
+  for (let i = 0; i < 50; i++) {
+    await settle();
+  }
+}
+
+describe('live analysis is off until enabled (card 15)', () => {
+  it('makes no real call for 20 open files while off', async () => {
     const { scheduler, real, lines } = liveSetup();
     twenty().forEach((s) => scheduler.submit(s));
-
+    await settleAll();
     expect(real.calls).toHaveLength(0);
     expect(scheduler.pendingCount()).toBe(20);
     expect(
@@ -389,42 +475,51 @@ describe('US1: live analysis is off until enabled (card 15)', () => {
     ).toHaveLength(20);
   });
 
-  it('drains the waiting files under the normal rules once enabled, 2 at a time', () => {
+  it('drains the waiting files under the normal rules once enabled, 2 at a time', async () => {
     const { scheduler, real, enable } = liveSetup();
     const files = twenty();
     files.forEach((s) => scheduler.submit(s));
-
     enable();
-
+    await settleAll();
     expect(real.analysed()).toEqual([files[0].content, files[1].content]);
     expect(scheduler.running()).toBe(2);
   });
 
-  it('cancels a running analysis on disable and caches nothing', async () => {
-    const { scheduler, real, cache, enable, disable } = liveSetup();
-    enable();
+  it('cancels a running real analysis on disable, caches nothing, and retries it once on enable', async () => {
+    const { scheduler, real, cache, enable, disable } = liveSetup({
+      enabled: true,
+    });
     const a = snap('A', 'a');
     scheduler.submit(a);
+    await settleAll();
     expect(real.calls).toHaveLength(1);
 
     disable();
-    await settle();
+    await settleAll();
 
     expect(real.calls[0].signal.aborted).toBe(true);
-    expect(
-      cache.lookup({
-        ...identityOf(a),
-        detectorId: 'technicalcredit',
-        detectorVersion: 'claude:1',
-      }).hit,
-    ).toBe(false);
-    const b = snap('B', 'b');
-    scheduler.submit(b);
-    expect(real.calls).toHaveLength(1);
-    expect(scheduler.fileState(W, b.fileUri)?.waitingFor).toBe('live');
+    const identity = {
+      ...identityOf(a),
+      detectorId: 'technicalcredit',
+      detectorVersion: 'claude:1',
+    };
+    expect(cache.lookup(identity).hit).toBe(false);
+    expect(scheduler.fileState(W, a.fileUri)?.waitingFor).toBe('live');
+
+    enable();
+    await settleAll();
+    expect(real.analysed()).toEqual([a.content, a.content]);
   });
 
-  it('never holds mock-mode work, and drains held work on a switch to mock', () => {
+  it('cancels only analyses that started in real mode', async () => {
+    const { scheduler, mock, detector } = liveSetup({ mode: 'mock' });
+    scheduler.submit(snap('A', 'a'));
+    expect(mock.calls).toHaveLength(1);
+    detector.cancelLive();
+    expect(mock.calls[0].signal.aborted).toBe(false);
+  });
+
+  it('never holds mock-mode work, and drains held work on a switch to mock', async () => {
     const mockMode = liveSetup({ mode: 'mock' });
     mockMode.scheduler.submit(snap('A', 'a'));
     expect(mockMode.mock.calls).toHaveLength(1);
@@ -433,7 +528,6 @@ describe('US1: live analysis is off until enabled (card 15)', () => {
     realMode.scheduler.submit(snap('B', 'b'));
     expect(realMode.mock.calls).toHaveLength(0);
     realMode.detector.setMode('mock');
-    // The switch is a version change; the held work drains as mock work.
     expect(realMode.mock.calls).toHaveLength(1);
   });
 });
@@ -484,13 +578,24 @@ class RequestingDetector implements Detector {
   }
 }
 
-function usageSetup(alreadyUsed = 0) {
+function usageSetup(
+  options: {
+    attemptLimit?: number;
+    requests?: number;
+    failures?: unknown[];
+    maxConcurrent?: number;
+  } = {},
+) {
   const timers = createFakeTimers();
-  const store = createMemoryCacheStore();
-  const ledger = new UsageLedger({ store, windowId: 'w', clock: timers });
-  for (let i = 0; i < alreadyUsed; i++) {
-    ledger.record();
-  }
+  const ledger = new QuotaLedger({
+    store: new MemoryQuotaStore(),
+    windowId: 'w',
+    clock: timers,
+    reservePerAnalysis: RESERVE_PER_ANALYSIS,
+    ...(options.attemptLimit !== undefined && {
+      attemptLimit: options.attemptLimit,
+    }),
+  });
   const controller = new LiveController({
     clock: timers,
     enabled: () => true,
@@ -498,12 +603,16 @@ function usageSetup(alreadyUsed = 0) {
     credentialPresent: () => true,
     ledger,
   });
+  const failures = options.failures ?? [];
   let sent = 0;
   const client = controller.wrap(() => {
     sent++;
-    return Promise.resolve({});
+    const failure = failures.shift();
+    return failure === undefined
+      ? Promise.resolve({})
+      : Promise.reject(failure);
   });
-  const real = new RequestingDetector(client);
+  const real = new RequestingDetector(client, options.requests ?? 8);
   const detector = new BackgroundDetector({
     mock: new ScriptedDetector('mock'),
     real,
@@ -528,9 +637,13 @@ function usageSetup(alreadyUsed = 0) {
     clock: timers,
     quietMs: 0,
     cooldownMs: 0,
-    maxConcurrent: 2,
+    maxConcurrent: options.maxConcurrent ?? 2,
     admission: modeAdmission({ detector, controller }),
   });
+  const usage = () => {
+    ledger.invalidate();
+    return ledger.view();
+  };
   return {
     timers,
     ledger,
@@ -539,69 +652,76 @@ function usageSetup(alreadyUsed = 0) {
     scheduler,
     cache,
     lines,
+    usage,
     sent: () => sent,
   };
 }
 
-/** Lets settlements chain through, however many there are. */
-async function settleAll(): Promise<void> {
-  for (let i = 0; i < 50; i++) {
-    await settle();
-  }
-}
-
-describe('US3: workspace-wide usage stays bounded (card 15)', () => {
-  it('runs at most 2 at once and never exceeds 400 requests with 20 files (SC-002)', async () => {
-    const { scheduler, real, sent, ledger } = usageSetup(300);
+describe('paid attempts stay bounded (card 15)', () => {
+  it('runs at most 2 at once and never more attempts than the limit with 20 files', async () => {
+    const { scheduler, real, usage, sent } = usageSetup({ attemptLimit: 5 });
     twenty().forEach((s) => scheduler.submit(s));
     await settleAll();
 
     expect(real.maxRunning).toBeLessThanOrEqual(2);
-    // 300 used: each analysis needs 48 free, so analyses stop once used + 48 > 400.
-    expect(sent()).toBeLessThanOrEqual(100);
-    expect(ledger.used()).toBeLessThanOrEqual(400);
-    expect(ledger.used() + 48).toBeGreaterThan(400);
-    expect(scheduler.pendingCount()).toBe(20 - real.analysed.length);
+    expect(real.analysed).toHaveLength(5);
+    expect(usage()).toMatchObject({ attemptsUsed: 5, requestsUsed: 40 });
+    expect(sent()).toBe(40);
+    expect(scheduler.pendingCount()).toBe(15);
+  });
+
+  it('charges no attempt for an analysis that sends no request', async () => {
+    const { scheduler, real, usage } = usageSetup({
+      attemptLimit: 1,
+      requests: 0,
+    });
+    scheduler.submit(snap('A', 'a'));
+    scheduler.submit(snap('B', 'b'));
+    await settleAll();
+    expect(real.analysed).toHaveLength(2);
+    expect(usage().attemptsUsed).toBe(0);
   });
 
   it('serves cache hits while the limit holds', async () => {
-    const { scheduler, cache, lines } = usageSetup(400);
+    const { scheduler, cache, lines } = usageSetup({ attemptLimit: 0 });
     const a = snap('A', 'a');
-    await cache.store(
-      {
-        ...identityOf(a),
+    const identity = {
+      ...identityOf(a),
+      detectorId: 'technicalcredit',
+      detectorVersion: 'claude:1',
+    };
+    await cache.store(identity, {
+      ok: true,
+      output: {
         detectorId: 'technicalcredit',
         detectorVersion: 'claude:1',
+        findings: [],
       },
-      {
-        ok: true,
-        output: {
-          detectorId: 'technicalcredit',
-          detectorVersion: 'claude:1',
-          findings: [],
-        },
-      },
-    );
+    });
     scheduler.submit(a);
     expect(lines.some((l) => l.includes(' cache hit '))).toBe(true);
     expect(scheduler.pendingCount()).toBe(0);
   });
 
-  it("resumes after entries age out, with only each file's latest content", async () => {
-    const { scheduler, real, timers } = usageSetup(400);
+  it("resumes after attempts age out, with only each file's latest content", async () => {
+    const { scheduler, real, timers } = usageSetup({ attemptLimit: 1 });
+    scheduler.submit(snap('Z', 'z'));
+    await settleAll();
     scheduler.submit(snap('A', 'old', 1));
     const latest = snap('A', 'new', 2);
     scheduler.submit(latest);
-    expect(real.analysed).toHaveLength(0);
+    await settleAll();
+    expect(real.analysed).toHaveLength(1);
 
     timers.advance(USAGE_WINDOW_MS);
     await settleAll();
 
-    expect(real.analysed).toEqual([latest.content]);
+    expect(real.analysed[1]).toBe(latest.content);
+    expect(real.analysed).toHaveLength(2);
   });
 
-  it('adds no request for repeated or unchanged events', async () => {
-    const { scheduler, sent } = usageSetup(0);
+  it('adds nothing for repeated or unchanged events', async () => {
+    const { scheduler, sent } = usageSetup();
     const a = snap('A', 'a');
     scheduler.submit(a);
     await settleAll();
@@ -613,98 +733,61 @@ describe('US3: workspace-wide usage stays bounded (card 15)', () => {
   });
 });
 
-describe('US5: failures fail safely through the scheduler (card 15)', () => {
-  function failingSetup(failFirst: unknown) {
-    const timers = createFakeTimers();
-    const ledger = new UsageLedger({
-      store: createMemoryCacheStore(),
-      windowId: 'w',
-      clock: timers,
-    });
-    const controller = new LiveController({
-      clock: timers,
-      enabled: () => true,
-      trusted: () => true,
-      credentialPresent: () => true,
-      ledger,
-    });
-    const failures: unknown[] = [failFirst];
-    let sent = 0;
-    const client = controller.wrap(() => {
-      sent++;
-      const failure = failures.shift();
-      return failure === undefined
-        ? Promise.resolve({})
-        : Promise.reject(failure);
-    });
-    const real = new RequestingDetector(client, 1);
-    const detector = new BackgroundDetector({
-      mock: new ScriptedDetector('mock'),
-      real,
-      mode: 'real',
-      liveCalls: () =>
-        controller.gate().open
-          ? { permitted: true }
-          : { permitted: false, reason: 'closed' },
-      liveSession: () => controller.begin(),
-    });
-    const cache = new ResultCache({
-      store: createMemoryCacheStore(),
-      now: () => 0,
-    });
-    const lines: string[] = [];
-    const scheduler = new Scheduler({
-      inner: { submit: () => {}, closed: () => {} },
-      detector,
-      cache,
-      hash: sha256Hex,
-      log: (line) => lines.push(line),
-      clock: timers,
-      quietMs: 0,
-      cooldownMs: 0,
+describe('failures fail safely through the scheduler (card 15)', () => {
+  it('pauses on a rate limit, then resumes the rest and retries the stopped file once', async () => {
+    const { scheduler, real, timers, usage, lines } = usageSetup({
+      requests: 1,
       maxConcurrent: 1,
-      admission: modeAdmission({ detector, controller }),
+      failures: [new LiveCallError('rate-limit', '429', 5_000)],
     });
-    return { timers, ledger, real, scheduler, cache, lines, sent: () => sent };
-  }
-
-  it('fails the rate-limited file uncached, pauses the rest, then resumes them', async () => {
-    const { scheduler, real, timers, lines, sent, ledger } = failingSetup(
-      new LiveCallError('rate-limit', '429', 5_000),
-    );
     const [a, b] = [snap('A', 'a'), snap('B', 'b')];
     scheduler.submit(a);
     scheduler.submit(b);
     await settleAll();
 
     expect(real.analysed).toEqual([a.content]);
-    expect(
-      lines.some(
-        (l) =>
-          l.includes('claude failed') || l.includes('technicalcredit failed'),
-      ),
-    ).toBe(true);
     expect(lines.some((l) => l.includes('cache stored'))).toBe(false);
-    // B queued for a slot while A ran; now a slot is free and the pause holds it.
     expect(scheduler.fileState(W, b.fileUri)?.waitingFor).toBe('live');
-    expect(sent()).toBe(1);
-    expect(ledger.used()).toBe(1);
+    expect(usage()).toMatchObject({ attemptsUsed: 1, requestsUsed: 1 });
 
     timers.advance(5_000);
     await settleAll();
 
-    expect(real.analysed).toEqual([a.content, b.content]);
-    // A is not retried without a new change.
-    expect(real.analysed.filter((c) => c === a.content)).toHaveLength(1);
+    expect(real.analysed.sort()).toEqual(
+      [a.content, a.content, b.content].sort(),
+    );
+    // The retry sent a request too, so it counts as another paid attempt.
+    expect(usage().attemptsUsed).toBe(3);
   });
 
-  it('counts every request sent, the failed one included', async () => {
-    const { scheduler, sent, ledger } = failingSetup(
-      new LiveCallError('other', '500'),
-    );
+  it('does not loop when the retry is rate limited again', async () => {
+    const { scheduler, real, timers } = usageSetup({
+      requests: 1,
+      failures: [
+        new LiveCallError('rate-limit', '429', 1_000),
+        new LiveCallError('rate-limit', '429', 1_000),
+      ],
+    });
+    const a = snap('A', 'a');
+    scheduler.submit(a);
+    await settleAll();
+    timers.advance(1_000);
+    await settleAll();
+    timers.advance(1_000);
+    await settleAll();
+
+    expect(real.analysed).toEqual([a.content, a.content]);
+    expect(scheduler.fileState(W, a.fileUri)?.interrupted).toBeDefined();
+  });
+
+  it('counts every request sent, the failed one included, and never retries an ordinary failure', async () => {
+    const { scheduler, real, usage } = usageSetup({
+      requests: 1,
+      failures: [new LiveCallError('other', '500')],
+    });
     scheduler.submit(snap('A', 'a'));
     await settleAll();
-    expect(sent()).toBe(1);
-    expect(ledger.used()).toBe(1);
+    expect(usage()).toMatchObject({ attemptsUsed: 1, requestsUsed: 1 });
+    expect(real.analysed).toHaveLength(1);
   });
 });
