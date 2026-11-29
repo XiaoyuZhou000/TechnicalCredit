@@ -995,7 +995,7 @@ describe('live analysis on the status page (card 15)', () => {
           gate: { open: false, reason: 'paused', pausedUntil: 30_000 },
         }).status,
       ),
-    ).toContain('Live analysis: paused · rate limited until t+30000');
+    ).toContain('Live analysis: waiting · rate limited until t+30000');
     expect(
       render(
         liveStatus({
@@ -1007,6 +1007,43 @@ describe('live analysis on the status page (card 15)', () => {
         }).status,
       ),
     ).toContain('usage limit reached until t+90000');
+  });
+
+  it('says an exhausted allowance waits for the engineer, with no end time', () => {
+    const html = render(
+      liveStatus({
+        ...base,
+        enabled: true,
+        gate: { open: false, reason: 'allowance-exhausted' },
+      }).status,
+    );
+    expect(html).toContain('Live analysis: waiting · allowance exhausted</p>');
+  });
+
+  it('shows a file over the type cap as too large for live analysis', () => {
+    const { status, scheduler } = liveStatus(base);
+    scheduler.submit(snapshot(A_URI, 'class A {}'));
+    // The row as it reads once the real detector skipped the file for having too many types.
+    const html = renderStatusHtml(
+      {
+        ...status.snapshot(),
+        files: [
+          {
+            ...status.snapshot().files[0],
+            latest: {
+              source: 'detector',
+              ok: false,
+              skipped: 'too-many-types',
+              version: 1,
+              current: true,
+              at: 0,
+            },
+          },
+        ],
+      },
+      { nonce: 'N', formatTime: time },
+    );
+    expect(html).toContain('too large for live analysis (v1)');
   });
 
   it('refreshes at the end of a pause with no event', () => {

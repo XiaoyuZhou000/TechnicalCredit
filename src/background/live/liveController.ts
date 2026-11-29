@@ -1,5 +1,8 @@
 import type { BackgroundDetector } from '@/background/detector/backgroundDetector';
-import { LiveCallError } from '@/background/live/liveErrors';
+import {
+  LiveCallError,
+  MAX_RETRY_AFTER_MS,
+} from '@/background/live/liveErrors';
 import type { UsageLedger } from '@/background/live/usageLedger';
 import type { Clock } from '@/background/scheduler/clock';
 import type { Admission } from '@/background/scheduler/scheduler';
@@ -46,6 +49,8 @@ export const MAX_LIVE_TYPES = 3;
 export const MAX_REQUESTS_PER_TYPE = 16;
 /** What a running analysis holds back from the usage limit: its worst case (research R2). */
 export const RESERVE_PER_ANALYSIS = MAX_LIVE_TYPES * MAX_REQUESTS_PER_TYPE;
+/** The pause after a rate limit that suggested no wait (research R5). */
+export const DEFAULT_PAUSE_MS = 30_000;
 
 export interface LiveControllerOptions {
   readonly clock: Clock;
@@ -86,6 +91,10 @@ export class LiveController implements Admission {
   private readonly listeners = new Set<() => void>();
   /** Set by a rejected key; cleared only by `retry()`. */
   private credentialInvalid = false;
+  /** Set when the provider says the allowance is used up; cleared only by `retry()`. */
+  private allowanceExhausted = false;
+  /** Set by a rate limit; the gate stays closed until then. */
+  private pausedUntil?: number;
   /** Analyses admitted and not yet ended, each holding `RESERVE_PER_ANALYSIS`. */
   private running = 0;
   private timer?: { readonly handle: unknown; readonly due: number };
@@ -105,9 +114,11 @@ export class LiveController implements Admission {
       return Object.freeze({ open: true });
     }
     const resetsAt = reason === 'limit' ? this.resetsAt() : undefined;
+    const pausedUntil = reason === 'paused' ? this.pausedUntil : undefined;
     return Object.freeze({
       open: false,
       reason,
+      ...(pausedUntil !== undefined && { pausedUntil }),
       ...(resetsAt !== undefined && { resetsAt }),
     });
   }
@@ -184,10 +195,12 @@ export class LiveController implements Admission {
 
   /**
    * The engineer asks to try again: clears a rejected key (after the composition root reloaded
-   * it), so the next eligible work may call once more.
+   * it) and an exhausted allowance, so the next eligible work may call once more. A rate-limit
+   * pause still runs to its end.
    */
   retry(): void {
     this.credentialInvalid = false;
+    this.allowanceExhausted = false;
     this.changed();
   }
 
@@ -251,6 +264,12 @@ export class LiveController implements Admission {
     if (this.credentialInvalid) {
       return 'credential-invalid';
     }
+    if (this.allowanceExhausted) {
+      return 'allowance-exhausted';
+    }
+    if (this.pausedUntil !== undefined && this.pausedUntil > this.clock.now()) {
+      return 'paused';
+    }
     return undefined;
   }
 
@@ -276,19 +295,54 @@ export class LiveController implements Admission {
     return over > 0 ? this.ledger?.freeAt(over) : undefined;
   }
 
+  /** Closes the gate as the error says; never retries the request (research R5). */
   private react(error: LiveCallError): void {
-    if (error.kind === 'auth' && !this.credentialInvalid) {
-      this.credentialInvalid = true;
-      this.changed();
+    switch (error.kind) {
+      case 'auth':
+        if (!this.credentialInvalid) {
+          this.credentialInvalid = true;
+          this.changed();
+        }
+        return;
+      case 'rate-limit': {
+        const wait = Math.min(
+          error.retryAfterMs ?? DEFAULT_PAUSE_MS,
+          MAX_RETRY_AFTER_MS,
+        );
+        const until = this.clock.now() + wait;
+        if (this.pausedUntil === undefined || until > this.pausedUntil) {
+          this.pausedUntil = until;
+        }
+        this.changed();
+        return;
+      }
+      case 'allowance':
+        if (!this.allowanceExhausted) {
+          this.allowanceExhausted = true;
+          this.changed();
+        }
+        return;
+      case 'limit':
+      case 'other':
+        return;
     }
   }
 
-  /** Keeps the one timer on the next time the gate can reopen by itself, or clears it. */
+  /**
+   * Keeps the one timer on the next time the gate can reopen by itself (a pause ending, then
+   * the usage limit resetting), or clears it.
+   */
   private schedule(): void {
     if (this.disposed) {
       return;
     }
-    const due = this.reason() === 'limit' ? this.resetsAt() : undefined;
+    const reason = this.reason();
+    let due: number | undefined;
+    if (reason === 'paused') {
+      due = this.pausedUntil;
+    } else if (reason === 'limit') {
+      due = this.resetsAt();
+    }
     if (due === this.timer?.due) {
       return;
     }

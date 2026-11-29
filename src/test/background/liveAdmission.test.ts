@@ -18,6 +18,7 @@ import {
   LiveController,
   modeAdmission,
 } from '@/background/live/liveController';
+import { LiveCallError } from '@/background/live/liveErrors';
 import { USAGE_WINDOW_MS, UsageLedger } from '@/background/live/usageLedger';
 import { Scheduler, type Admission } from '@/background/scheduler/scheduler';
 import { createFakeTimers } from '@/test/background/fakeTimers';
@@ -609,5 +610,101 @@ describe('US3: workspace-wide usage stays bounded (card 15)', () => {
     scheduler.submit({ ...a, trigger: 'activate' });
     await settleAll();
     expect(sent()).toBe(after);
+  });
+});
+
+describe('US5: failures fail safely through the scheduler (card 15)', () => {
+  function failingSetup(failFirst: unknown) {
+    const timers = createFakeTimers();
+    const ledger = new UsageLedger({
+      store: createMemoryCacheStore(),
+      windowId: 'w',
+      clock: timers,
+    });
+    const controller = new LiveController({
+      clock: timers,
+      enabled: () => true,
+      trusted: () => true,
+      credentialPresent: () => true,
+      ledger,
+    });
+    const failures: unknown[] = [failFirst];
+    let sent = 0;
+    const client = controller.wrap(() => {
+      sent++;
+      const failure = failures.shift();
+      return failure === undefined
+        ? Promise.resolve({})
+        : Promise.reject(failure);
+    });
+    const real = new RequestingDetector(client, 1);
+    const detector = new BackgroundDetector({
+      mock: new ScriptedDetector('mock'),
+      real,
+      mode: 'real',
+      liveCalls: () =>
+        controller.gate().open
+          ? { permitted: true }
+          : { permitted: false, reason: 'closed' },
+      liveSession: () => controller.begin(),
+    });
+    const cache = new ResultCache({
+      store: createMemoryCacheStore(),
+      now: () => 0,
+    });
+    const lines: string[] = [];
+    const scheduler = new Scheduler({
+      inner: { submit: () => {}, closed: () => {} },
+      detector,
+      cache,
+      hash: sha256Hex,
+      log: (line) => lines.push(line),
+      clock: timers,
+      quietMs: 0,
+      cooldownMs: 0,
+      maxConcurrent: 1,
+      admission: modeAdmission({ detector, controller }),
+    });
+    return { timers, ledger, real, scheduler, cache, lines, sent: () => sent };
+  }
+
+  it('fails the rate-limited file uncached, pauses the rest, then resumes them', async () => {
+    const { scheduler, real, timers, lines, sent, ledger } = failingSetup(
+      new LiveCallError('rate-limit', '429', 5_000),
+    );
+    const [a, b] = [snap('A', 'a'), snap('B', 'b')];
+    scheduler.submit(a);
+    scheduler.submit(b);
+    await settleAll();
+
+    expect(real.analysed).toEqual([a.content]);
+    expect(
+      lines.some(
+        (l) =>
+          l.includes('claude failed') || l.includes('technicalcredit failed'),
+      ),
+    ).toBe(true);
+    expect(lines.some((l) => l.includes('cache stored'))).toBe(false);
+    // B queued for a slot while A ran; now a slot is free and the pause holds it.
+    expect(scheduler.fileState(W, b.fileUri)?.waitingFor).toBe('live');
+    expect(sent()).toBe(1);
+    expect(ledger.used()).toBe(1);
+
+    timers.advance(5_000);
+    await settleAll();
+
+    expect(real.analysed).toEqual([a.content, b.content]);
+    // A is not retried without a new change.
+    expect(real.analysed.filter((c) => c === a.content)).toHaveLength(1);
+  });
+
+  it('counts every request sent, the failed one included', async () => {
+    const { scheduler, sent, ledger } = failingSetup(
+      new LiveCallError('other', '500'),
+    );
+    scheduler.submit(snap('A', 'a'));
+    await settleAll();
+    expect(sent()).toBe(1);
+    expect(ledger.used()).toBe(1);
   });
 });

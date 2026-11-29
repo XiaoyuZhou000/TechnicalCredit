@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PAUSE_MS,
   LiveController,
   RESERVE_PER_ANALYSIS,
   type LiveControllerOptions,
@@ -313,5 +314,106 @@ describe('US3: usage limit and reservations', () => {
     expect(timers.pendingCount).toBe(0);
     end();
     expect(controller.admits()).toBe(true);
+  });
+});
+
+describe('US5: rate limits and exhausted allowance', () => {
+  async function failWith(
+    controller: LiveController,
+    error: LiveCallError,
+  ): Promise<void> {
+    const fake = fakeClient();
+    fake.failures.push(error);
+    await controller
+      .wrap(fake.client)('s', 'u', SIGNAL)
+      .catch(() => undefined);
+  }
+
+  it('pauses for the suggested wait, sends nothing before the end, and reopens on time', async () => {
+    const { controller, timers } = setup({ enabled: true });
+    const heard = jest.fn();
+    controller.onChange(heard);
+
+    await failWith(controller, new LiveCallError('rate-limit', '429', 12_000));
+
+    expect(controller.gate()).toEqual({
+      open: false,
+      reason: 'paused',
+      pausedUntil: 12_000,
+    });
+    const fake = fakeClient();
+    await expect(
+      controller.wrap(fake.client)('s', 'u', SIGNAL),
+    ).rejects.toBeInstanceOf(LiveCallError);
+    expect(fake.sent).toHaveLength(0);
+
+    timers.advance(11_999);
+    expect(controller.admits()).toBe(false);
+    heard.mockClear();
+    timers.advance(1);
+    expect(controller.admits()).toBe(true);
+    expect(heard).toHaveBeenCalled();
+    expect(timers.pendingCount).toBe(0);
+  });
+
+  it('pauses 30 s when no wait is suggested, and never more than 60 s', async () => {
+    const unknown = setup({ enabled: true }).controller;
+    await failWith(unknown, new LiveCallError('rate-limit', '429'));
+    expect(unknown.gate().pausedUntil).toBe(DEFAULT_PAUSE_MS);
+    expect(DEFAULT_PAUSE_MS).toBe(30_000);
+
+    const long = setup({ enabled: true }).controller;
+    await failWith(long, new LiveCallError('rate-limit', '429', 600_000));
+    expect(long.gate().pausedUntil).toBe(60_000);
+  });
+
+  it('stops on an exhausted allowance until the engineer retries', async () => {
+    const { controller, timers } = setup({ enabled: true });
+    await failWith(
+      controller,
+      new LiveCallError('allowance', '400 billing_error'),
+    );
+
+    expect(controller.gate()).toEqual({
+      open: false,
+      reason: 'allowance-exhausted',
+    });
+    timers.advance(USAGE_WINDOW_MS);
+    expect(controller.admits()).toBe(false);
+    expect(timers.pendingCount).toBe(0);
+
+    controller.retry();
+    expect(controller.admits()).toBe(true);
+  });
+
+  it('changes nothing for other failures', async () => {
+    const { controller, timers } = setup({ enabled: true });
+    await failWith(controller, new LiveCallError('other', '500 api_error'));
+    expect(controller.gate()).toEqual({ open: true });
+    expect(timers.pendingCount).toBe(0);
+  });
+
+  it('keeps one timer: the pause first, then the limit reset', async () => {
+    const store = createMemoryCacheStore();
+    const timers = createFakeTimers();
+    const ledger = new UsageLedger({ store, windowId: 'w', clock: timers });
+    for (let i = 0; i < 360; i++) {
+      ledger.record();
+    }
+    const controller = new LiveController({
+      clock: timers,
+      enabled: () => true,
+      trusted: () => true,
+      credentialPresent: () => true,
+      ledger,
+    });
+    await failWith(controller, new LiveCallError('rate-limit', '429', 10_000));
+
+    expect(controller.gate().reason).toBe('paused');
+    expect(timers.pendingCount).toBe(1);
+
+    timers.advance(10_000);
+    expect(controller.gate().reason).toBe('limit');
+    expect(timers.pendingCount).toBe(1);
   });
 });

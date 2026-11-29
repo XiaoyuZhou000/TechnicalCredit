@@ -132,7 +132,7 @@ function liveLine(
   const { gate } = live;
   let state = 'Live analysis: on';
   if (!gate.open && gate.reason !== undefined) {
-    state = `Live analysis: paused · ${GATE_REASON_TEXT[gate.reason]}`;
+    state = `Live analysis: waiting · ${GATE_REASON_TEXT[gate.reason]}`;
     if (gate.reason === 'off') {
       state = 'Live analysis: off';
     } else if (gate.pausedUntil !== undefined) {
