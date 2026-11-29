@@ -429,14 +429,14 @@ function liveSetup(
   });
   /** What the composition root's commands do. */
   const enable = (): void => {
-    world.enabled = true;
-    controller.changed();
+    controller.enable();
     scheduler.requeueInterrupted();
+    world.enabled = true;
   };
   const disable = (): void => {
-    world.enabled = false;
-    controller.disabled();
+    controller.disable();
     detector.cancelLive();
+    world.enabled = false;
   };
   return {
     world,
@@ -509,6 +509,67 @@ describe('live analysis is off until enabled (card 15)', () => {
     enable();
     await settleAll();
     expect(real.analysed()).toEqual([a.content, a.content]);
+  });
+
+  it('keeps the content when Disable lands while admission waits, and runs it on Enable', async () => {
+    const timers = createFakeTimers();
+    const store = new MemoryQuotaStore();
+    const ledger = new QuotaLedger({
+      store,
+      windowId: 'w',
+      clock: timers,
+      reservePerAnalysis: RESERVE_PER_ANALYSIS,
+    });
+    const controller = new LiveController({
+      clock: timers,
+      enabled: () => true,
+      trusted: () => true,
+      credentialPresent: () => true,
+      ledger,
+    });
+    const real = new ScriptedDetector('claude');
+    const detector = new BackgroundDetector({
+      mock: new ScriptedDetector('mock'),
+      real,
+      mode: 'real',
+      liveCalls: () =>
+        controller.gate().open
+          ? { permitted: true }
+          : { permitted: false, reason: 'closed' },
+      liveSession: () => controller.begin(),
+    });
+    const scheduler = new Scheduler({
+      inner: { submit: () => {}, closed: () => {} },
+      detector,
+      cache: new ResultCache({ store: createMemoryCacheStore(), now: () => 0 }),
+      hash: sha256Hex,
+      log: () => {},
+      clock: timers,
+      quietMs: 0,
+      cooldownMs: 0,
+      maxConcurrent: 2,
+      admission: modeAdmission({ detector, controller }),
+    });
+    const release = store.hold();
+    const a = snap('A', 'a');
+    scheduler.submit(a);
+
+    controller.disable();
+    detector.cancelLive();
+    release();
+    await settleAll();
+
+    expect(real.calls).toHaveLength(0);
+    expect(scheduler.fileState(W, a.fileUri)?.waitingFor).toBe('live');
+    ledger.invalidate();
+    expect(ledger.view()).toMatchObject({
+      attemptsUsed: 0,
+      attemptsReserved: 0,
+    });
+
+    controller.enable();
+    await settleAll();
+    expect(real.analysed()).toEqual([a.content]);
   });
 
   it('cancels only analyses that started in real mode', async () => {

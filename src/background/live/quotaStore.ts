@@ -139,6 +139,19 @@ export class MemoryQuotaStore implements QuotaStore {
     return run;
   }
 
+  /**
+   * Holds every transaction from now on until the returned function is called, as a lock held
+   * by another window would. Lets tests act while an update is waiting.
+   */
+  hold(): () => void {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.chain = this.chain.then(() => gate);
+    return release;
+  }
+
   /** Plants a raw stored value, as a corrupt or foreign file would hold. */
   rawSet(value: unknown): void {
     this.value = value;

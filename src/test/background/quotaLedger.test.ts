@@ -4,7 +4,7 @@ import * as path from 'path';
 
 import {
   FileQuotaStore,
-  LOCK_STALE_MS,
+  UNREADABLE_LOCK_MS,
 } from '@/background/live/fileQuotaStore';
 import {
   QuotaLedger,
@@ -168,6 +168,64 @@ describe('QuotaLedger: attempts, not requests', () => {
   });
 });
 
+describe('QuotaLedger: only a live reservation may record', () => {
+  async function admitted(ledger: QuotaLedger) {
+    const outcome = await ledger.admit();
+    if (!outcome.ok) {
+      throw new Error('not admitted');
+    }
+    return outcome.handle;
+  }
+
+  it('refuses a request from a session resuming after its lease expired, recording nothing', async () => {
+    const clock = createFakeTimers();
+    const store = new MemoryQuotaStore();
+    const old = ledgerOn(store, 'old', clock, { attemptLimit: 1 });
+    const handle = await admitted(old);
+
+    clock.advance(RESERVATION_TTL_MS);
+    // The freed slot is taken by another window meanwhile.
+    const other = ledgerOn(store, 'other', clock, { attemptLimit: 1 });
+    const theirs = await admitted(other);
+    await theirs.record();
+
+    expect(await handle.record()).toBe('expired');
+    other.invalidate();
+    expect(other.view()).toMatchObject({ attemptsUsed: 1, requestsUsed: 1 });
+  });
+
+  it('refuses a request after release', async () => {
+    const ledger = ledgerOn(new MemoryQuotaStore());
+    const handle = await admitted(ledger);
+    await handle.release();
+    expect(await handle.record()).toBe('expired');
+    ledger.invalidate();
+    expect(ledger.view()).toMatchObject({ attemptsUsed: 0, requestsUsed: 0 });
+  });
+
+  it('refuses a request beyond the reserved allowance', async () => {
+    const ledger = ledgerOn(new MemoryQuotaStore(), 'a', createFakeTimers(), {
+      reservePerAnalysis: 2,
+    });
+    const handle = await admitted(ledger);
+    expect(await handle.record()).toBe('recorded');
+    expect(await handle.record()).toBe('recorded');
+    expect(await handle.record()).toBe('expired');
+    ledger.invalidate();
+    expect(ledger.view().requestsUsed).toBe(2);
+  });
+
+  it('renews the lease with every recorded request', async () => {
+    const clock = createFakeTimers();
+    const ledger = ledgerOn(new MemoryQuotaStore(), 'a', clock);
+    const handle = await admitted(ledger);
+    clock.advance(RESERVATION_TTL_MS - 1);
+    expect(await handle.record()).toBe('recorded');
+    clock.advance(RESERVATION_TTL_MS - 1);
+    expect(await handle.record()).toBe('recorded');
+  });
+});
+
 describe('QuotaLedger: fails closed', () => {
   it('treats an unreadable record as unavailable, never as empty', async () => {
     const store = new MemoryQuotaStore();
@@ -189,7 +247,7 @@ describe('QuotaLedger: fails closed', () => {
       throw new Error('not admitted');
     }
     store.failWrites = true;
-    expect(await admitted.handle.record()).toBe(false);
+    expect(await admitted.handle.record()).toBe('unavailable');
     expect(ledger.view().reliable).toBe(false);
   });
 
@@ -297,27 +355,103 @@ describe('FileQuotaStore: shared across windows', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe('{ not json');
   });
 
-  it('fails closed while another window holds the lock', async () => {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(`${file}.lock`, 'held');
-    const store = new FileQuotaStore({
-      file,
-      clock: realClock,
-      lockWaitMs: 60,
-    });
-    const read = await store.transact((state) => state);
-    expect(read).toEqual({ ok: false, reason: 'usage record locked' });
-  });
+  const HOST = 'this-host';
 
-  it('breaks a lock left by a window that died', async () => {
+  /** Plants a lock as another window would hold it, dated `ageMs` ago (negative: the future). */
+  function plantLock(owner: unknown, ageMs = 0): string {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const lock = `${file}.lock`;
-    fs.writeFileSync(lock, 'stale');
-    const old = (Date.now() - LOCK_STALE_MS - 1_000) / 1000;
-    fs.utimesSync(lock, old, old);
-    const ledger = fileLedger('a');
-    expect((await ledger.admit()).ok).toBe(true);
-    expect(fs.existsSync(lock)).toBe(false);
+    fs.writeFileSync(
+      lock,
+      typeof owner === 'string' ? owner : JSON.stringify(owner),
+    );
+    const at = (Date.now() - ageMs) / 1000;
+    fs.utimesSync(lock, at, at);
+    return lock;
+  }
+
+  function lockStore(isAlive: (pid: number) => boolean): FileQuotaStore {
+    return new FileQuotaStore({
+      file,
+      clock: realClock,
+      lockWaitMs: 80,
+      host: HOST,
+      isAlive,
+    });
+  }
+
+  it("never breaks a live owner's lock, however old: it fails closed instead", async () => {
+    const lock = plantLock(
+      { host: HOST, pid: 4242, token: 'theirs' },
+      10 * 60_000,
+    );
+    const read = await lockStore(() => true).transact((state) => state);
+    expect(read).toEqual({ ok: false, reason: 'usage record locked' });
+    expect(JSON.parse(fs.readFileSync(lock, 'utf8'))).toMatchObject({
+      token: 'theirs',
+    });
+  });
+
+  it("never breaks a live owner's lock dated in the future by a clock change", async () => {
+    const lock = plantLock(
+      { host: HOST, pid: 4242, token: 'theirs' },
+      -24 * 60 * 60_000,
+    );
+    expect((await lockStore(() => true).transact((state) => state)).ok).toBe(
+      false,
+    );
+    expect(fs.existsSync(lock)).toBe(true);
+  });
+
+  it('never breaks a lock held on another host, whose process it cannot check', async () => {
+    const lock = plantLock(
+      { host: 'other-host', pid: 4242, token: 'theirs' },
+      10 * 60_000,
+    );
+    expect((await lockStore(() => false).transact((state) => state)).ok).toBe(
+      false,
+    );
+    expect(fs.existsSync(lock)).toBe(true);
+  });
+
+  it('breaks a lock whose owner process has died, at any age or date', async () => {
+    plantLock({ host: HOST, pid: 4242, token: 'dead' }, -60_000);
+    const store = lockStore((pid) => pid !== 4242);
+    const read = await store.transact((state) => ({ ...state, attempts: [1] }));
+    expect(read.ok).toBe(true);
+    expect(fs.existsSync(`${file}.lock`)).toBe(false);
+  });
+
+  it('breaks an unreadable lock only once it is older than its writer could still be filling it', async () => {
+    plantLock('half-written', 1_000);
+    expect((await lockStore(() => true).transact((state) => state)).ok).toBe(
+      false,
+    );
+    plantLock('half-written', UNREADABLE_LOCK_MS + 1_000);
+    expect((await lockStore(() => true).transact((state) => state)).ok).toBe(
+      true,
+    );
+  });
+
+  it('does not write, or remove the lock, once its own lock was replaced', async () => {
+    const store = lockStore(() => true);
+    await store.transact((state) => ({ ...state, attempts: [1] }));
+    const before = fs.readFileSync(file, 'utf8');
+
+    const read = await store.transact((state) => {
+      // Another window takes over the lock while this update is being prepared.
+      fs.writeFileSync(
+        `${file}.lock`,
+        JSON.stringify({ host: HOST, pid: 4242, token: 'theirs' }),
+      );
+      return { ...state, attempts: [1, 2] };
+    });
+
+    expect(read).toEqual({ ok: false, reason: 'usage record lock lost' });
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    expect(JSON.parse(fs.readFileSync(`${file}.lock`, 'utf8'))).toMatchObject({
+      token: 'theirs',
+    });
   });
 
   it('keeps counting across a restart', async () => {

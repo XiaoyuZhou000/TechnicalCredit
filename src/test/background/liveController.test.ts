@@ -170,7 +170,7 @@ describe('enablement', () => {
     const { world, controller } = setup({ enabled: true });
     const session = await controller.begin();
     world.enabled = false;
-    controller.disabled();
+    controller.disable();
     expect(session?.interrupted()).toBe(true);
   });
 
@@ -421,5 +421,79 @@ describe('rate limits and exhausted allowance', () => {
     expect(controller.admits()).toBe(false);
     controller.retry();
     expect(controller.admits()).toBe(true);
+  });
+});
+
+describe('timing: the gate closing while a request or admission waits', () => {
+  it('does not send a recorded request if the gate closed while it was being recorded', async () => {
+    const { controller, store } = quotaSetup();
+    const fake = fakeClient();
+    const session = await controller.begin();
+    const release = store.hold();
+    const pending = session?.run(() =>
+      controller.wrap(fake.client)('s', 'u', SIGNAL),
+    );
+
+    controller.disable();
+    release();
+
+    await expect(pending).rejects.toBeInstanceOf(LiveCallError);
+    expect(fake.sent).toHaveLength(0);
+    expect(session?.interrupted()).toBe(true);
+  });
+
+  it('does not send a recorded request if the analysis was cancelled meanwhile', async () => {
+    const { controller, store } = quotaSetup();
+    const fake = fakeClient();
+    const session = await controller.begin();
+    const abort = new AbortController();
+    const release = store.hold();
+    const pending = session?.run(() =>
+      controller.wrap(fake.client)('s', 'u', abort.signal),
+    );
+
+    abort.abort();
+    release();
+
+    await expect(pending).rejects.toBeDefined();
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('gives the reservation back and starts nothing if the gate closed during admission', async () => {
+    const { controller, store, ledger } = quotaSetup();
+    const release = store.hold();
+    const admitting = controller.begin();
+
+    controller.disable();
+    release();
+
+    expect(await admitting).toBeUndefined();
+    ledger.invalidate();
+    expect(ledger.view()).toMatchObject({
+      attemptsReserved: 0,
+      requestsReserved: 0,
+    });
+  });
+
+  it('closes the gate in memory at once on Disable, before the setting is saved', () => {
+    const { controller } = setup({ enabled: true });
+    controller.disable();
+    // The saved setting still says enabled; the in-memory choice wins.
+    expect(controller.gate()).toEqual({ open: false, reason: 'off' });
+    controller.enable();
+    expect(controller.gate()).toEqual({ open: true });
+  });
+
+  it('marks the session interrupted when its lease expired, and sends nothing', async () => {
+    const timers = createFakeTimers();
+    const { controller } = quotaSetup({}, timers);
+    const fake = fakeClient();
+    const session = await controller.begin();
+    timers.advance(10 * 60 * 1000);
+    await expect(
+      session?.run(() => controller.wrap(fake.client)('s', 'u', SIGNAL)),
+    ).rejects.toMatchObject({ kind: 'limit' });
+    expect(fake.sent).toHaveLength(0);
+    expect(session?.interrupted()).toBe(true);
   });
 });

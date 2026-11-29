@@ -355,10 +355,11 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
   const enableLive = vscode.commands.registerCommand(
     'technicalcredit.enableLiveAnalysis',
     async () => {
-      await context.workspaceState.update(LIVE_ENABLED_KEY, true);
-      live.changed();
+      // In memory first, so it takes effect at once; then saved for this workspace.
+      live.enable();
       // An explicit action: content interrupted twice gets one more retry.
       scheduler.requeueInterrupted();
+      await context.workspaceState.update(LIVE_ENABLED_KEY, true);
       void vscode.window.showInformationMessage(
         'Technical Credit: live background analysis is on for this workspace. Waiting files may now be analysed, which is billed.',
       );
@@ -367,11 +368,12 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
   const disableLive = vscode.commands.registerCommand(
     'technicalcredit.disableLiveAnalysis',
     async () => {
-      await context.workspaceState.update(LIVE_ENABLED_KEY, false);
-      live.disabled();
-      // Stops spending at once: analyses that started in real mode are cancelled, never cached;
-      // their content is kept for one retry when live analysis is enabled again.
+      // Synchronously, before anything is awaited: close the gate in memory, mark running work
+      // interrupted, and cancel the analyses that started in real mode (never cached; their
+      // content is kept for one retry when live analysis is enabled again). Then save it.
+      live.disable();
       detector.cancelLive();
+      await context.workspaceState.update(LIVE_ENABLED_KEY, false);
       void vscode.window.showInformationMessage(
         'Technical Credit: live background analysis is off for this workspace.',
       );

@@ -1,4 +1,6 @@
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 import {
@@ -11,8 +13,11 @@ import {
 } from '@/background/live/quotaStore';
 import type { Clock } from '@/background/scheduler/clock';
 
-/** A lock older than this was left by a window that died mid-update, and is broken. */
-export const LOCK_STALE_MS = 10_000;
+/**
+ * A lock whose owner can't be read (its writer died between creating and filling it) is broken
+ * only once it is this old. A live owner fills its lock straight after creating it.
+ */
+export const UNREADABLE_LOCK_MS = 60_000;
 const LOCK_RETRY_MS = 20;
 /** How long `transact` waits for another window's lock before failing closed. */
 export const DEFAULT_LOCK_WAIT_MS = 2_000;
@@ -22,6 +27,16 @@ export interface FileQuotaStoreOptions {
   readonly file: string;
   readonly clock: Clock;
   readonly lockWaitMs?: number;
+  /** Whether a process on this host is still running; replaceable in tests. */
+  readonly isAlive?: (pid: number) => boolean;
+  /** This machine's name, as written into locks; replaceable in tests. */
+  readonly host?: string;
+}
+
+interface LockOwner {
+  readonly host: string;
+  readonly pid: number;
+  readonly token: string;
 }
 
 function codeOf(error: unknown): string | undefined {
@@ -30,18 +45,60 @@ function codeOf(error: unknown): string | undefined {
     : undefined;
 }
 
+/** `process.kill(pid, 0)` sends nothing: it only asks whether the process exists. */
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: it exists, but belongs to someone else. Only ESRCH means it is gone.
+    return codeOf(error) !== 'ESRCH';
+  }
+}
+
+function parseOwner(text: string): LockOwner | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value !== 'object' || value === null) {
+      return undefined;
+    }
+    const v = value as Record<string, unknown>;
+    return typeof v.host === 'string' &&
+      typeof v.pid === 'number' &&
+      Number.isInteger(v.pid) &&
+      typeof v.token === 'string'
+      ? { host: v.host, pid: v.pid, token: v.token }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Card 15: the shared quota record as one JSON file in the extension's global storage, which
- * every window of this user on this machine sees. Updates hold an exclusive lock file (created
- * with `wx`, which the OS makes atomic), and write a temporary file that is renamed over the
- * record, so a reader never sees half a write. Any failure is reported, never thrown, and an
- * unreadable file is never taken as empty. Node built-ins only; time comes from the `Clock`.
+ * every window of this user on this machine sees. See ARCHITECTURE.md, "Live usage controls
+ * (card 15)".
+ *
+ * - Updates hold an exclusive lock file, created with `wx` (atomic in the OS), naming its owner:
+ *   host, process id and a random token.
+ * - Ownership is checked against the token before the record is written and before the lock is
+ *   removed, so a window that lost its lock never overwrites a newer record or removes another
+ *   window's lock.
+ * - Another window's lock is broken only when its owner is provably gone: a process on this host
+ *   that no longer runs, or (for a lock whose owner can't be read) one older than
+ *   `UNREADABLE_LOCK_MS`. A live owner's lock is never broken, however old, so a slow window
+ *   makes the others fail closed rather than race it. Clock changes don't matter.
+ * - The record is written to a temporary file and renamed over, so a reader never sees half a
+ *   write. Any failure is reported, never thrown, and an unreadable record is never taken as
+ *   empty. Node built-ins only; time comes from the `Clock`.
  */
 export class FileQuotaStore implements QuotaStore {
   private readonly file: string;
   private readonly lock: string;
   private readonly clock: Clock;
   private readonly lockWaitMs: number;
+  private readonly isAlive: (pid: number) => boolean;
+  private readonly host: string;
   private writes = 0;
 
   constructor(options: FileQuotaStoreOptions) {
@@ -49,6 +106,8 @@ export class FileQuotaStore implements QuotaStore {
     this.lock = `${options.file}.lock`;
     this.clock = options.clock;
     this.lockWaitMs = options.lockWaitMs ?? DEFAULT_LOCK_WAIT_MS;
+    this.isAlive = options.isAlive ?? processAlive;
+    this.host = options.host ?? os.hostname();
   }
 
   read(): QuotaRead {
@@ -75,8 +134,8 @@ export class FileQuotaStore implements QuotaStore {
   async transact(
     update: (state: QuotaState) => QuotaState | undefined,
   ): Promise<QuotaRead> {
-    const handle = await this.acquire();
-    if (handle === undefined) {
+    const token = await this.acquire();
+    if (token === undefined) {
       return { ok: false, reason: 'usage record locked' };
     }
     try {
@@ -93,15 +152,18 @@ export class FileQuotaStore implements QuotaStore {
       if (next === undefined) {
         return read;
       }
+      if (!this.owns(token)) {
+        return { ok: false, reason: 'usage record lock lost' };
+      }
       return this.write(next)
         ? { ok: true, state: next }
         : { ok: false, reason: 'usage record not saved' };
     } finally {
-      this.release(handle);
+      this.release(token);
     }
   }
 
-  private async acquire(): Promise<number | undefined> {
+  private async acquire(): Promise<string | undefined> {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
     } catch {
@@ -109,16 +171,11 @@ export class FileQuotaStore implements QuotaStore {
     }
     const deadline = this.clock.now() + this.lockWaitMs;
     for (;;) {
-      try {
-        const fd = fs.openSync(this.lock, 'wx');
-        fs.writeSync(fd, `${process.pid} ${this.clock.now()}`);
-        return fd;
-      } catch (error) {
-        if (codeOf(error) !== 'EEXIST') {
-          return undefined;
-        }
+      const token = this.tryCreate();
+      if (token !== false) {
+        return token;
       }
-      this.breakIfStale();
+      this.breakIfOwnerGone();
       if (this.clock.now() >= deadline) {
         return undefined;
       }
@@ -128,29 +185,84 @@ export class FileQuotaStore implements QuotaStore {
     }
   }
 
-  private breakIfStale(): void {
+  /** The new lock's token; `false` if another window holds it; `undefined` on any other error. */
+  private tryCreate(): string | false | undefined {
+    const owner: LockOwner = {
+      host: this.host,
+      pid: process.pid,
+      token: randomUUID(),
+    };
+    let fd: number;
     try {
-      // The composition root binds the real clock, on the file system's time base.
-      const age = this.clock.now() - fs.statSync(this.lock).mtimeMs;
-      // A lock from the future (a clock change) is as suspect as a very old one.
-      if (age > LOCK_STALE_MS || age < -LOCK_STALE_MS) {
-        fs.unlinkSync(this.lock);
-      }
+      fd = fs.openSync(this.lock, 'wx');
+    } catch (error) {
+      return codeOf(error) === 'EEXIST' ? false : undefined;
+    }
+    try {
+      fs.writeSync(fd, JSON.stringify(owner));
+      return owner.token;
     } catch {
-      // Gone already, or unreadable: the next attempt decides.
+      return undefined;
+    } finally {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Already closed.
+      }
     }
   }
 
-  private release(fd: number): void {
+  private readOwner(): { owner?: LockOwner; mtimeMs: number } | undefined {
     try {
-      fs.closeSync(fd);
+      const text = fs.readFileSync(this.lock, 'utf8');
+      const { mtimeMs } = fs.statSync(this.lock);
+      return { owner: parseOwner(text), mtimeMs };
     } catch {
-      // Closing can only fail if it is already closed.
+      return undefined;
+    }
+  }
+
+  private owns(token: string): boolean {
+    return this.readOwner()?.owner?.token === token;
+  }
+
+  private breakIfOwnerGone(): void {
+    const seen = this.readOwner();
+    if (seen === undefined) {
+      return;
+    }
+    const { owner, mtimeMs } = seen;
+    let gone: boolean;
+    if (owner === undefined) {
+      // The composition root binds the real clock, on the file system's time base. A lock dated
+      // in the future (a clock change) is never old enough.
+      gone = this.clock.now() - mtimeMs > UNREADABLE_LOCK_MS;
+    } else {
+      // On another host its process can't be checked: ownership is uncertain, so keep waiting.
+      gone = owner.host === this.host && !this.isAlive(owner.pid);
+    }
+    if (!gone) {
+      return;
+    }
+    // Only the lock just judged gone is removed: if it was replaced meanwhile, keep the new one.
+    const again = this.readOwner();
+    if (again?.owner?.token === owner?.token && again?.mtimeMs === mtimeMs) {
+      try {
+        fs.unlinkSync(this.lock);
+      } catch {
+        // Removed by another window already.
+      }
+    }
+  }
+
+  private release(token: string): void {
+    if (!this.owns(token)) {
+      return;
     }
     try {
       fs.unlinkSync(this.lock);
     } catch {
-      // Broken as stale by another window; nothing more to do.
+      // Already gone.
     }
   }
 

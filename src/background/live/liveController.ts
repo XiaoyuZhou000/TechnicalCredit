@@ -107,8 +107,17 @@ class LiveSession implements LiveSessionHandle {
     return this.storage.run(this, work);
   }
 
+  /** Set when this analysis must stop for a reason of its own, such as an expired lease. */
+  private stopped = false;
+
   interrupted(): boolean {
-    return this.controller.closureCount() !== this.closuresAtStart;
+    return (
+      this.stopped || this.controller.closureCount() !== this.closuresAtStart
+    );
+  }
+
+  markInterrupted(): void {
+    this.stopped = true;
   }
 
   end(): void {
@@ -127,7 +136,9 @@ class LiveSession implements LiveSessionHandle {
  */
 export class LiveController implements Admission {
   private readonly clock: Clock;
-  private readonly enabled: () => boolean;
+  private readonly enabledSetting: () => boolean;
+  /** The engineer's latest choice in this window, ahead of the saved setting. */
+  private enabledNow?: boolean;
   private readonly trusted: () => boolean;
   private readonly credentialPresent: () => boolean;
   private readonly ledger?: QuotaLedger;
@@ -150,7 +161,7 @@ export class LiveController implements Admission {
 
   constructor(options: LiveControllerOptions) {
     this.clock = options.clock;
-    this.enabled = options.enabled;
+    this.enabledSetting = options.enabled;
     this.trusted = options.trusted;
     this.credentialPresent = options.credentialPresent;
     this.ledger = options.ledger;
@@ -220,11 +231,14 @@ export class LiveController implements Admission {
    * work and tries again when the gate changes.
    */
   async begin(): Promise<LiveSessionHandle | undefined> {
+    // Captured before admission waits on the shared record: a closing of the gate meanwhile
+    // (Disable, a rejected key, a rate limit) must count against this analysis.
+    const closuresAtStart = this.closures;
     if (this.sendRefusal() !== undefined) {
       return undefined;
     }
     if (this.ledger === undefined) {
-      return new LiveSession(this, undefined, this.closures, this.sessions);
+      return new LiveSession(this, undefined, closuresAtStart, this.sessions);
     }
     const outcome = await this.ledger.admit();
     if (!outcome.ok) {
@@ -235,7 +249,19 @@ export class LiveController implements Admission {
       }
       return undefined;
     }
-    return new LiveSession(this, outcome.handle, this.closures, this.sessions);
+    // The gate closed while admission waited: give the reservation back unused and don't
+    // start. The scheduler keeps the content for when the gate reopens.
+    if (this.closures !== closuresAtStart || this.sendRefusal() !== undefined) {
+      await outcome.handle.release();
+      this.changed();
+      return undefined;
+    }
+    return new LiveSession(
+      this,
+      outcome.handle,
+      closuresAtStart,
+      this.sessions,
+    );
   }
 
   /** How many times the gate has closed; sessions compare it to spot an interruption. */
@@ -263,9 +289,20 @@ export class LiveController implements Admission {
     this.notify();
   }
 
-  /** The engineer switched live analysis off: running analyses count as interrupted. */
-  disabled(): void {
+  /**
+   * The engineer switched live analysis off. Closes the gate in memory at once, before the
+   * choice is saved, so nothing new starts or sends in between; running analyses count as
+   * interrupted.
+   */
+  disable(): void {
+    this.enabledNow = false;
     this.closures++;
+    this.changed();
+  }
+
+  /** The engineer switched live analysis on; takes effect at once, before it is saved. */
+  enable(): void {
+    this.enabledNow = true;
     this.changed();
   }
 
@@ -308,14 +345,32 @@ export class LiveController implements Admission {
         );
       }
       if (session.reservation !== undefined) {
-        if (!(await session.reservation.record())) {
+        const recorded = await session.reservation.record();
+        if (recorded === 'unavailable') {
           this.quotaFailure();
           throw new LiveCallError(
             'other',
             `live calls closed: ${GATE_REASON_TEXT['quota-unavailable']}`,
           );
         }
+        if (recorded === 'expired') {
+          // Its lease lapsed (or its requests ran out): another window may hold that budget now.
+          session.markInterrupted();
+          throw new LiveCallError('limit', 'live analysis reservation expired');
+        }
         this.changed();
+        // Recording can wait on the lock while the gate closes or the analysis is cancelled, so
+        // check again right before sending. The request stays counted: that only overcounts.
+        const late = this.sendRefusal();
+        if (late !== undefined) {
+          throw new LiveCallError(
+            'other',
+            `live calls closed: ${GATE_REASON_TEXT[late]}`,
+          );
+        }
+        if (signal.aborted) {
+          throw signal.reason;
+        }
       }
       try {
         return await client(systemPrompt, userMessage, signal);
@@ -332,6 +387,10 @@ export class LiveController implements Admission {
     this.disposed = true;
     this.listeners.clear();
     this.clearTimer();
+  }
+
+  private enabled(): boolean {
+    return this.enabledNow ?? this.enabledSetting();
   }
 
   private reason(): LiveGateReason | undefined {

@@ -12,8 +12,9 @@ export const DEFAULT_ATTEMPT_LIMIT = 400;
 export const DEFAULT_REQUEST_LIMIT = 3_200;
 export const USAGE_WINDOW_MS = 24 * 60 * 60 * 1000;
 /**
- * An admitted analysis left in the record this long is taken as abandoned (its window died).
- * Longer than the real detector's 5-minute file timeout plus slack.
+ * An admitted analysis's lease: left unrenewed this long, it is taken as abandoned (its window
+ * died) and its budget freed. Each recorded request renews it; an active analysis records at
+ * least once per type, and the real detector's 5-minute file timeout ends it well within this.
  */
 export const RESERVATION_TTL_MS = 10 * 60 * 1000;
 /** How long a read of the shared record is reused before reading it again. */
@@ -50,11 +51,18 @@ export interface QuotaView {
 
 /** One admitted analysis's hold on the shared record. */
 export interface QuotaReservationHandle {
-  /** Records one request about to be sent (and the attempt, on the first). False: fail closed. */
-  record(): Promise<boolean>;
+  /**
+   * Records one request about to be sent (and the attempt, on the first), and renews the
+   * reservation's lease. `expired`: the reservation is gone (released, or it outlived its lease)
+   * or its requests are used up, so nothing is recorded and the request must not be sent.
+   * `unavailable`: the record couldn't be read or saved; fail closed.
+   */
+  record(): Promise<RecordOutcome>;
   /** Gives back what the analysis didn't use. Safe to call more than once. */
   release(): Promise<void>;
 }
+
+export type RecordOutcome = 'recorded' | 'expired' | 'unavailable';
 
 export type ReserveOutcome =
   | { readonly ok: true; readonly handle: QuotaReservationHandle }
@@ -149,27 +157,40 @@ export class QuotaLedger {
   }
 
   private handle(id: string): QuotaReservationHandle {
-    let consumed = false;
     let released = false;
     return {
       record: async () => {
+        if (released) {
+          return 'expired';
+        }
+        let found = false;
         const read = await this.store.transact((state) => {
           const now = this.clock.now();
           const normal = this.normalize(state, now);
-          const first = !consumed;
+          const mine = normal.reservations.find((r) => r.id === id);
+          // Gone (released, or past its lease and possibly taken by another window) or used up:
+          // recording it could push either limit over its ceiling, so nothing is written.
+          if (mine === undefined || mine.sent >= this.reserve) {
+            return undefined;
+          }
+          found = true;
           return {
-            attempts: first ? [...normal.attempts, now] : normal.attempts,
+            attempts: mine.consumed
+              ? normal.attempts
+              : [...normal.attempts, now],
             requests: [...normal.requests, now],
             reservations: normal.reservations.map((r) =>
-              r.id === id ? { ...r, consumed: true, sent: r.sent + 1 } : r,
+              r.id === id
+                ? { ...r, at: now, consumed: true, sent: r.sent + 1 }
+                : r,
             ),
           };
         });
         this.remember(read);
-        if (read.ok) {
-          consumed = true;
+        if (!read.ok) {
+          return 'unavailable';
         }
-        return read.ok;
+        return found ? 'recorded' : 'expired';
       },
       release: async () => {
         if (released) {
