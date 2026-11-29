@@ -109,9 +109,10 @@ The replay runs the real scheduler on a simulated clock (`src/measurement/replay
   result is 2.3× (median detector time) longer.
   - **Example,** median detector time: `burst-pause` goes from 15.7 s to 45.7 s, and
     `save-heavy` from 18.1 s to 48.1 s.
-- **At 10 s:** most of the call saving at the low detector time (11 calls against 10), and less
-  than half the delay of 30 s at the low and median times. At the high detector time it gives
-  no freshness gain over 30 s and costs 2 more calls.
+- **At 10 s:** most of the call saving at the low detector time (11 calls against 10).
+  - **Delay compared with 30 s:** 51 % shorter at the low detector time (120.7 → 59.0 s) and
+    41 % shorter at the median (157.6 → 92.9 s).
+  - **At the high detector time:** no freshness gain over 30 s, and 2 more calls.
 - **At 60 s:** the fewest calls, and the longest delays.
 
 **Per call,** a saved call is worth about 8 requests per type: about 7.9 k input and 1.7 k
@@ -129,7 +130,7 @@ once card 15 is in place.
     candidate, so the quiet period is set by edit gaps, not by the API.
 - **Cooldown, 30 s:** kept, but the evidence points to a possible reduction to about 10 s. It
   isn't strong enough yet (constitution IV, spec FR-017).
-  - **For 10 s:** it more than halves the time to a current result at the median detector
+  - **For 10 s:** it cuts the time to a current result by about 41 % at the median detector
     time (157.6 s → 92.9 s summed), for about one more call per five patterns.
   - **Against changing now:**
     - at the slow end (3 types, 22.5 s), 10 s brings no freshness and costs 25 % more calls;

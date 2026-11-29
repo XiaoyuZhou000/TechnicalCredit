@@ -191,44 +191,53 @@ async function flush(): Promise<void> {
   }
 }
 
+/** When a current result existed for some content: a current settle or a cache hit. */
+export interface CurrentResult {
+  readonly sha8: string;
+  readonly atMs: number;
+}
+
+/** What one replayed trace produced, before it is summarised. */
+export interface TraceRun {
+  /** Detector calls started. */
+  readonly calls: number;
+  /** Successful results that were no longer current when they settled. */
+  readonly stale: number;
+  /** Every moment a current result existed, in time order. */
+  readonly currents: readonly CurrentResult[];
+  /** Quiet, cooldown, in-flight, late and slot waiting, summed over every request and hit. */
+  readonly waitMs: number;
+}
+
+/** First 8 hex characters of a trace content id's hash, as scheduler subjects carry them. */
+export function sha8Of(contentId: string): string {
+  return sha256Hex(contentFor(contentId)).slice(0, 8);
+}
+
 /** One trace under one candidate setting, through the real scheduler. */
-export async function replayCell(
+export async function runTrace(
   trace: EditTrace,
   quietMs: number,
   cooldownMs: number,
   serviceMs: number,
-): Promise<ReplayCell> {
+): Promise<TraceRun> {
   const clock = new ReplayClock();
   const timeline = new RequestTimeline({
     now: () => clock.now(),
     log: () => {},
   });
-  const changes = trace.events.filter((e) => e.kind !== 'save');
-  const last = changes[changes.length - 1];
-  const lastHash8 =
-    last === undefined
-      ? undefined
-      : sha256Hex(contentFor(last.contentId)).slice(0, 8);
-  const lastAt = last?.atMs ?? 0;
-  let currentAt: number | undefined;
+  const currents: CurrentResult[] = [];
   let stale = 0;
-
-  const markCurrent = (sha8: string): void => {
-    if (
-      currentAt === undefined &&
-      sha8 === lastHash8 &&
-      clock.now() >= lastAt
-    ) {
-      currentAt = clock.now();
-    }
+  const current = (sha8: string): void => {
+    currents.push({ sha8, atMs: clock.now() });
   };
-  // Fans out to the timeline, and spots the first current cache hit for the final content.
+  // Fans out to the timeline, and notes every cache hit: a hit answers the latest content.
   const observer: SchedulerObserver = {
     changed: (s) => timeline.changed(s),
     due: (s, wait) => timeline.due(s, wait),
     cacheHit: (s, wait, findings) => {
       timeline.cacheHit(s, wait, findings);
-      markCurrent(s.sha8);
+      current(s.sha8);
     },
     slotWait: (s) => timeline.slotWait(s),
     started: (s, n) => timeline.started(s, n),
@@ -251,7 +260,7 @@ export async function replayCell(
         stale++;
       }
       if (event.eligible) {
-        markCurrent(event.contentHash.slice(0, 8));
+        current(event.contentHash.slice(0, 8));
       }
     },
   });
@@ -292,18 +301,41 @@ export async function replayCell(
   const records = timeline.records();
   scheduler.dispose();
   return {
-    trace: trace.name,
-    quietMs,
-    cooldownMs,
-    serviceMs,
     calls: records.filter((r) => r.kind === 'request').length,
     stale,
-    toCurrentMs: currentAt === undefined ? null : currentAt - lastAt,
+    currents,
     waitMs: records.reduce(
       (sum, r) =>
         sum + r.quietMs + r.cooldownMs + r.inFlightMs + r.lateMs + r.slotMs,
       0,
     ),
+  };
+}
+
+/** One trace under one candidate setting, summarised for the replay table. */
+export async function replayCell(
+  trace: EditTrace,
+  quietMs: number,
+  cooldownMs: number,
+  serviceMs: number,
+): Promise<ReplayCell> {
+  const run = await runTrace(trace, quietMs, cooldownMs, serviceMs);
+  const changes = trace.events.filter((e) => e.kind !== 'save');
+  const last = changes[changes.length - 1];
+  const lastAt = last?.atMs ?? 0;
+  const lastHash8 = last === undefined ? undefined : sha8Of(last.contentId);
+  const first = run.currents.find(
+    (c) => c.sha8 === lastHash8 && c.atMs >= lastAt,
+  );
+  return {
+    trace: trace.name,
+    quietMs,
+    cooldownMs,
+    serviceMs,
+    calls: run.calls,
+    stale: run.stale,
+    toCurrentMs: first === undefined ? null : first.atMs - lastAt,
+    waitMs: run.waitMs,
   };
 }
 

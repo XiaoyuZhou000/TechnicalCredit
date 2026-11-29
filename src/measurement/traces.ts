@@ -90,3 +90,27 @@ export const TRACES: readonly EditTrace[] = [
   SAVE_HEAVY,
   RECORDED_F5,
 ];
+
+/**
+ * A synthetic 4-minute coding session for the cooldown study (review of PR #19): typing bursts
+ * of 0.3–0.6 s gaps separated by short (6 s), medium (12–20 s) and long (40–60 s) pauses, a
+ * save after each long pause, and one undo back to earlier content.
+ */
+export const WORK_SESSION: EditTrace = {
+  name: 'work-session',
+  events: [
+    ...edits(0, 6, 400, 'w1-'),
+    ...edits(17_000, 4, 600, 'w2-'),
+    ...edits(26_000, 3, 500, 'w3-'),
+    { atMs: 67_000, kind: 'save', contentId: 'w3-3' },
+    { atMs: 70_000, kind: 'undo-to', contentId: 'w2-4' },
+    ...edits(90_000, 8, 300, 'w4-'),
+    ...edits(104_000, 2, 500, 'w5-'),
+    { atMs: 165_000, kind: 'save', contentId: 'w5-2' },
+    ...edits(170_000, 5, 400, 'w6-'),
+    ...edits(188_000, 3, 600, 'w7-'),
+  ],
+};
+
+/** The traces the cooldown study runs: the replay's five and the coding session. */
+export const STUDY_TRACES: readonly EditTrace[] = [...TRACES, WORK_SESSION];
