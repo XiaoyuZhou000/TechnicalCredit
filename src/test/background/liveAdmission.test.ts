@@ -1,0 +1,301 @@
+import {
+  ResultCache,
+  sha256Hex,
+  type CacheIdentity,
+} from '@/background/cache/resultCache';
+import {
+  failureFromAbort,
+  type Detector,
+  type DetectorInput,
+  type DetectorResult,
+} from '@/background/detector/detector';
+import type {
+  FileSnapshot,
+  SnapshotSink,
+} from '@/background/events/fileEvents';
+import { Scheduler, type Admission } from '@/background/scheduler/scheduler';
+import { createFakeTimers } from '@/test/background/fakeTimers';
+import { createMemoryCacheStore } from '@/test/background/memoryCacheStore';
+
+jest.mock('@/utils/claude', () => {
+  throw new Error('@/utils/claude must not be loaded by offline tests');
+});
+
+/*
+ * Card 15, contract §1: the scheduler asks an admission check before taking a call slot. Refused
+ * work waits in card 11's slot queue with no timer, keeps only the latest pending content, and
+ * drains in order once the admission changes. Cache answers never wait for it.
+ */
+
+const W = 'file:///w';
+const SECRET = 'SECRET_BODY_15';
+
+function snap(name: string, text: string, version = 1): FileSnapshot {
+  return {
+    workspaceId: W,
+    fileUri: `${W}/${name}.java`,
+    languageId: 'java',
+    version,
+    content: `class ${name} { ${SECRET} ${text} }`,
+    trigger: 'edit',
+    observedAt: 0,
+  };
+}
+
+interface Call {
+  readonly input: DetectorInput;
+  readonly signal: AbortSignal;
+  resolve(result: DetectorResult): void;
+}
+
+class ScriptedDetector implements Detector {
+  readonly id = 'scripted';
+  readonly version = '1';
+  readonly calls: Call[] = [];
+
+  analyse(input: DetectorInput, signal: AbortSignal): Promise<DetectorResult> {
+    return new Promise((resolve) => {
+      this.calls.push({ input, signal, resolve });
+      signal.addEventListener(
+        'abort',
+        () => resolve(failureFromAbort(signal)),
+        { once: true },
+      );
+    });
+  }
+
+  analysed(): string[] {
+    return this.calls.map((c) => c.input.content);
+  }
+}
+
+const OK: DetectorResult = {
+  ok: true,
+  output: { detectorId: 'scripted', detectorVersion: '1', findings: [] },
+};
+
+/** A hand-driven admission: closed with a reason, or open. */
+class FakeAdmission implements Admission {
+  reason: string | undefined;
+  private readonly listeners = new Set<() => void>();
+
+  constructor(reason?: string) {
+    this.reason = reason;
+  }
+
+  refusal(): string | undefined {
+    return this.reason;
+  }
+
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  set(reason: string | undefined): void {
+    this.reason = reason;
+    for (const listener of [...this.listeners]) {
+      listener();
+    }
+  }
+
+  get listenerCount(): number {
+    return this.listeners.size;
+  }
+}
+
+function settle(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function identityOf(s: FileSnapshot): CacheIdentity {
+  return {
+    workspaceId: s.workspaceId,
+    fileUri: s.fileUri,
+    contentHash: sha256Hex(s.content),
+    detectorId: 'scripted',
+    detectorVersion: '1',
+  };
+}
+
+function setup(
+  admission: Admission | undefined,
+  options: { maxConcurrent?: number; cooldownMs?: number } = {},
+) {
+  const detector = new ScriptedDetector();
+  const timers = createFakeTimers();
+  const lines: string[] = [];
+  const inner: SnapshotSink = { submit: () => {}, closed: () => {} };
+  const cache = new ResultCache({
+    store: createMemoryCacheStore(),
+    now: () => 0,
+  });
+  const scheduler = new Scheduler({
+    inner,
+    detector,
+    cache,
+    hash: sha256Hex,
+    log: (line) => lines.push(line),
+    clock: timers,
+    quietMs: 0,
+    cooldownMs: options.cooldownMs ?? 0,
+    maxConcurrent: options.maxConcurrent ?? 2,
+    ...(admission !== undefined && { admission }),
+  });
+  return { scheduler, detector, cache, lines, timers };
+}
+
+describe('scheduler admission (card 15, contract §1)', () => {
+  it('holds refused work in the queue with waitingFor "live", logs why, and sets no timer', () => {
+    const admission = new FakeAdmission('off');
+    const { scheduler, detector, lines, timers } = setup(admission);
+    const a = snap('A', 'a');
+
+    scheduler.submit(a);
+
+    expect(detector.calls).toHaveLength(0);
+    expect(scheduler.fileState(W, a.fileUri)?.waitingFor).toBe('live');
+    expect(scheduler.fileState(W, a.fileUri)?.pending?.version).toBe(1);
+    expect(lines.some((l) => l.includes('waiting for live (off)'))).toBe(true);
+    expect(timers.pendingCount).toBe(0);
+    expect(scheduler.stats().liveWaits).toBe(1);
+    expect(scheduler.stats().slotWaits).toBe(0);
+  });
+
+  it('still serves a cache hit while admission is refused', async () => {
+    const admission = new FakeAdmission('limit');
+    const { scheduler, detector, cache, lines } = setup(admission);
+    const a = snap('A', 'a');
+    await cache.store(identityOf(a), OK);
+
+    scheduler.submit(a);
+
+    expect(detector.calls).toHaveLength(0);
+    expect(lines.some((l) => l.includes(' cache hit '))).toBe(true);
+    expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  it('drains in FIFO order when admission opens, within the slot limit', () => {
+    const admission = new FakeAdmission('off');
+    const { scheduler, detector } = setup(admission, { maxConcurrent: 2 });
+    const [a, b, c] = [snap('A', 'a'), snap('B', 'b'), snap('C', 'c')];
+    scheduler.submit(a);
+    scheduler.submit(b);
+    scheduler.submit(c);
+
+    admission.set(undefined);
+
+    expect(detector.analysed()).toEqual([a.content, b.content]);
+    expect(scheduler.fileState(W, c.fileUri)?.waitingFor).toBe('slot');
+  });
+
+  it('stops draining at the first refusal and keeps the rest in order', () => {
+    const admission = new FakeAdmission('off');
+    const { scheduler, detector } = setup(admission, { maxConcurrent: 0 });
+    const [a, b] = [snap('A', 'a'), snap('B', 'b')];
+    scheduler.submit(a);
+    scheduler.submit(b);
+    // Each start makes the next refusal true, as a usage reservation would.
+    const original = detector.analyse.bind(detector);
+    jest.spyOn(detector, 'analyse').mockImplementation((input, signal) => {
+      admission.reason = 'limit';
+      return original(input, signal);
+    });
+
+    admission.set(undefined);
+
+    expect(detector.analysed()).toEqual([a.content]);
+    expect(scheduler.fileState(W, b.fileUri)?.waitingFor).toBe('live');
+
+    admission.set(undefined);
+    expect(detector.analysed()).toEqual([a.content, b.content]);
+  });
+
+  it('runs only the latest pending content of a held file', () => {
+    const admission = new FakeAdmission('off');
+    const { scheduler, detector } = setup(admission);
+    scheduler.submit(snap('A', 'one', 1));
+    scheduler.submit(snap('A', 'two', 2));
+    const latest = snap('A', 'three', 3);
+    scheduler.submit(latest);
+
+    admission.set(undefined);
+
+    expect(detector.analysed()).toEqual([latest.content]);
+  });
+
+  it('admits everything when no admission is given', () => {
+    const { scheduler, detector } = setup(undefined);
+    scheduler.submit(snap('A', 'a'));
+    expect(detector.calls).toHaveLength(1);
+  });
+
+  it('reports "slot", not "live", when no slot is free either', () => {
+    const admission = new FakeAdmission(undefined);
+    const { scheduler } = setup(admission, { maxConcurrent: 1 });
+    scheduler.submit(snap('A', 'a'));
+    admission.reason = 'off';
+    const b = snap('B', 'b');
+    scheduler.submit(b);
+    expect(scheduler.fileState(W, b.fileUri)?.waitingFor).toBe('slot');
+  });
+
+  it('drops a held file on close and never starts it', () => {
+    const admission = new FakeAdmission('off');
+    const { scheduler, detector } = setup(admission);
+    const a = snap('A', 'a');
+    scheduler.submit(a);
+    scheduler.closed({ workspaceId: W, fileUri: a.fileUri, observedAt: 0 });
+
+    admission.set(undefined);
+
+    expect(detector.calls).toHaveLength(0);
+  });
+
+  it('stops listening on dispose', () => {
+    const admission = new FakeAdmission('off');
+    const { scheduler } = setup(admission);
+    expect(admission.listenerCount).toBe(1);
+    scheduler.dispose();
+    expect(admission.listenerCount).toBe(0);
+  });
+});
+
+describe('Scheduler.cancelRunning (card 15)', () => {
+  it('cancels running requests, caches nothing, starts a cooldown and keeps pending work', async () => {
+    const { scheduler, detector, cache, lines, timers } = setup(undefined, {
+      cooldownMs: 10_000,
+    });
+    const a = snap('A', 'a', 1);
+    scheduler.submit(a);
+    const next = snap('A', 'b', 2);
+    scheduler.submit(next);
+
+    scheduler.cancelRunning();
+    await settle();
+
+    expect(detector.calls[0].signal.aborted).toBe(true);
+    expect(lines.some((l) => l.includes('scripted cancelled #1'))).toBe(true);
+    expect(cache.lookup(identityOf(a)).hit).toBe(false);
+    const state = scheduler.fileState(W, a.fileUri);
+    expect(state?.active).toBeUndefined();
+    expect(state?.lastSettledAt).toBe(0);
+    expect(state?.pending?.version).toBe(2);
+    expect(state?.waitingFor).toBe('cooldown');
+
+    timers.advance(10_000);
+    expect(detector.analysed()).toEqual([a.content, next.content]);
+  });
+
+  it('keeps accepting work after cancelling', async () => {
+    const { scheduler, detector } = setup(undefined);
+    scheduler.submit(snap('A', 'a'));
+    scheduler.cancelRunning();
+    await settle();
+
+    scheduler.submit(snap('B', 'b'));
+    expect(detector.calls).toHaveLength(2);
+  });
+});

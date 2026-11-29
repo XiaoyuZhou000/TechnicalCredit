@@ -1,0 +1,162 @@
+import type { Admission } from '@/background/scheduler/scheduler';
+import type { Clock } from '@/background/scheduler/clock';
+
+/** Why live calls are not allowed now, in the order they are checked (data-model.md). */
+export type LiveGateReason =
+  | 'off'
+  | 'untrusted'
+  | 'credential-missing'
+  | 'credential-invalid'
+  | 'allowance-exhausted'
+  | 'paused'
+  | 'limit';
+
+export interface LiveGateState {
+  readonly open: boolean;
+  /** Set exactly when `open` is false: the first reason that applies. */
+  readonly reason?: LiveGateReason;
+  /** With `paused`: when the rate-limit pause ends. */
+  readonly pausedUntil?: number;
+  /** With `limit`: the earliest time a new analysis can be admitted, if known. */
+  readonly resetsAt?: number;
+}
+
+export type CredentialState = 'present' | 'missing' | 'invalid';
+
+/** For card 09's status page: metadata only, never the key (principle VI). */
+export interface LiveStatus {
+  readonly enabled: boolean;
+  readonly gate: LiveGateState;
+  readonly credential: CredentialState;
+  readonly used: number;
+  readonly limit: number;
+  readonly reserved: number;
+}
+
+export interface LiveControllerOptions {
+  readonly clock: Clock;
+  /** The engineer's per-workspace choice; never read from settings a repository can ship. */
+  readonly enabled: () => boolean;
+  /** VS Code Workspace Trust. */
+  readonly trusted: () => boolean;
+  /** Whether a key is configured at all; its value never reaches this module. */
+  readonly credentialPresent: () => boolean;
+}
+
+/** Words for the log line `waiting for live (<reason>)` and the status page. */
+export const GATE_REASON_TEXT: Readonly<Record<LiveGateReason, string>> = {
+  off: 'live analysis off',
+  untrusted: 'workspace not trusted',
+  'credential-missing': 'API key missing',
+  'credential-invalid': 'API key rejected',
+  'allowance-exhausted': 'allowance exhausted',
+  paused: 'rate limited',
+  limit: 'usage limit reached',
+};
+
+/**
+ * Card 15: the owner of the live-call gate. It decides whether a real-mode analysis may start
+ * (`Admission`, asked by the scheduler before a call takes a slot) and whether a real-mode call
+ * may be made (`gate()`, asked by the background detector). State is read when asked, so a view
+ * is never stale (principle VIII). Never imports `vscode` or the SDK.
+ */
+export class LiveController implements Admission {
+  private readonly clock: Clock;
+  private readonly enabled: () => boolean;
+  private readonly trusted: () => boolean;
+  private readonly credentialPresent: () => boolean;
+  private readonly listeners = new Set<() => void>();
+  private disposed = false;
+
+  constructor(options: LiveControllerOptions) {
+    this.clock = options.clock;
+    this.enabled = options.enabled;
+    this.trusted = options.trusted;
+    this.credentialPresent = options.credentialPresent;
+  }
+
+  gate(): LiveGateState {
+    const reason = this.reason();
+    return reason === undefined
+      ? Object.freeze({ open: true })
+      : Object.freeze({ open: false, reason });
+  }
+
+  admits(): boolean {
+    return this.reason() === undefined;
+  }
+
+  refusal(): string | undefined {
+    const reason = this.reason();
+    return reason === undefined ? undefined : GATE_REASON_TEXT[reason];
+  }
+
+  credential(): CredentialState {
+    return this.credentialPresent() ? 'present' : 'missing';
+  }
+
+  status(): LiveStatus {
+    return Object.freeze({
+      enabled: this.enabled(),
+      gate: this.gate(),
+      credential: this.credential(),
+      used: 0,
+      limit: 0,
+      reserved: 0,
+    });
+  }
+
+  /**
+   * Called after anything that may open or close the gate. Listeners are isolated: one that
+   * throws can't stop the others (principle VIII). Returns the unsubscribe.
+   */
+  onChange(listener: () => void): () => void {
+    if (this.disposed) {
+      return () => undefined;
+    }
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  /** For the composition root: the enablement, trust or key may have changed. */
+  changed(): void {
+    this.notify();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.listeners.clear();
+  }
+
+  protected now(): number {
+    return this.clock.now();
+  }
+
+  private reason(): LiveGateReason | undefined {
+    if (!this.enabled()) {
+      return 'off';
+    }
+    if (!this.trusted()) {
+      return 'untrusted';
+    }
+    if (!this.credentialPresent()) {
+      return 'credential-missing';
+    }
+    return undefined;
+  }
+
+  private notify(): void {
+    if (this.disposed) {
+      return;
+    }
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch {
+        // A listener's failure is its own; the scheduler and status page still hear the change.
+      }
+    }
+  }
+}

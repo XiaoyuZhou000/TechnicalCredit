@@ -36,9 +36,10 @@ export interface DetectorOutput {
 
 /**
  * Why a detector deliberately made no call for a snapshot (card 14): the parse reported syntax
- * errors, or live calls are not permitted.
+ * errors, or live calls are not permitted. Card 15 adds `too-many-types`: the file has more
+ * top-level types than one live analysis may cover.
  */
-export type SkipReason = 'syntax-errors' | 'live-disabled';
+export type SkipReason = 'syntax-errors' | 'live-disabled' | 'too-many-types';
 
 export type DetectorFailure =
   | { readonly kind: 'timeout' }
