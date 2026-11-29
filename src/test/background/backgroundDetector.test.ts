@@ -387,3 +387,67 @@ describe('switching through the scheduler and version tracker (US3-4, FR-013)', 
     scheduler.dispose();
   });
 });
+
+describe('live session around real-mode analyses (card 15, contract §4)', () => {
+  function withSession(
+    mode: DetectorMode,
+    gate: () => LiveCallGate = () => OPEN,
+  ) {
+    const timers = createFakeTimers();
+    const mock = new MockDetector({ timers, delayMs: 0 });
+    const real = new ScriptedReal();
+    const events: string[] = [];
+    const detector = new BackgroundDetector({
+      mock,
+      real,
+      mode,
+      liveCalls: gate,
+      liveSession: () => {
+        events.push('begin');
+        return () => events.push('end');
+      },
+    });
+    return { detector, real, events };
+  }
+
+  it('begins before a real call and ends after it', async () => {
+    const { detector, real, events } = withSession('real');
+    real.holdCalls = true;
+    const call = detector.analyse(INPUT, signal());
+    expect(events).toEqual(['begin']);
+    real.release();
+    await call;
+    expect(events).toEqual(['begin', 'end']);
+  });
+
+  it('ends even when the real detector fails', async () => {
+    const { detector, real, events } = withSession('real');
+    jest
+      .spyOn(real, 'analyse')
+      .mockResolvedValue({
+        ok: false,
+        failure: { kind: 'failed', message: 'x' },
+      });
+    await detector.analyse(INPUT, signal());
+    expect(events).toEqual(['begin', 'end']);
+  });
+
+  it('ends when the analysis is cancelled', async () => {
+    const { detector, real, events } = withSession('real');
+    jest
+      .spyOn(real, 'analyse')
+      .mockResolvedValue({ ok: false, failure: { kind: 'cancelled' } });
+    await detector.analyse(INPUT, signal());
+    expect(events).toEqual(['begin', 'end']);
+  });
+
+  it('holds nothing for a skip at a closed gate, or in mock mode', async () => {
+    const closed = withSession('real', () => CLOSED);
+    await closed.detector.analyse(INPUT, signal());
+    expect(closed.events).toEqual([]);
+
+    const mockMode = withSession('mock');
+    await mockMode.detector.analyse(INPUT, signal());
+    expect(mockMode.events).toEqual([]);
+  });
+});

@@ -24,6 +24,7 @@ import {
   modeAdmission,
   type LiveGateReason,
 } from '@/background/live/liveController';
+import { UsageLedger } from '@/background/live/usageLedger';
 import type { Clock } from '@/background/scheduler/clock';
 import {
   DEFAULT_COOLDOWN_MS,
@@ -181,6 +182,12 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
       context.workspaceState.get<unknown>(LIVE_ENABLED_KEY) === true,
     trusted: () => vscode.workspace.isTrusted,
     credentialPresent,
+    // Machine-wide and kept across restarts; each window writes only its own key.
+    ledger: new UsageLedger({
+      store: context.globalState,
+      windowId: vscode.env.sessionId,
+      clock: realClock,
+    }),
   });
   // Card 14: the same detection core as the manual command. Its client is bound only here.
   // Card 15: no SDK retries, so every billed request passes the controller, which counts it and
@@ -208,6 +215,7 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
         ? { permitted: true }
         : { permitted: false, reason: GATE_REASON_TEXT[gate.reason] };
     },
+    liveSession: () => live.begin(),
   });
   // Logs the gate whenever real mode is selected or the gate's state changes in real mode.
   let loggedGate: LiveGateReason | 'open' | undefined;

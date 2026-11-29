@@ -1,9 +1,12 @@
 import {
   LiveController,
+  RESERVE_PER_ANALYSIS,
   type LiveControllerOptions,
 } from '@/background/live/liveController';
 import { LiveCallError } from '@/background/live/liveErrors';
+import { USAGE_WINDOW_MS, UsageLedger } from '@/background/live/usageLedger';
 import { createFakeTimers } from '@/test/background/fakeTimers';
+import { createMemoryCacheStore } from '@/test/background/memoryCacheStore';
 
 jest.mock('@/utils/claude', () => {
   throw new Error('@/utils/claude must not be loaded by offline tests');
@@ -192,5 +195,123 @@ describe('US2: credential states', () => {
       .catch(() => undefined);
     expect(JSON.stringify(controller.status())).not.toContain(KEY);
     expect(JSON.stringify(controller.gate())).not.toContain(KEY);
+  });
+});
+
+describe('US3: usage limit and reservations', () => {
+  function withLedger(used: number) {
+    const store = createMemoryCacheStore();
+    const timers = createFakeTimers();
+    const ledger = new UsageLedger({ store, windowId: 'w', clock: timers });
+    for (let i = 0; i < used; i++) {
+      ledger.record();
+    }
+    const controller = new LiveController({
+      clock: timers,
+      enabled: () => true,
+      trusted: () => true,
+      credentialPresent: () => true,
+      ledger,
+    });
+    return { controller, ledger, timers };
+  }
+
+  it('reserves 48 requests per analysis: 352 used admits, 353 refuses (none running)', () => {
+    expect(RESERVE_PER_ANALYSIS).toBe(48);
+    expect(withLedger(352).controller.admits()).toBe(true);
+    const refused = withLedger(353).controller;
+    expect(refused.admits()).toBe(false);
+    expect(refused.gate().reason).toBe('limit');
+    expect(refused.refusal()).toBe('usage limit reached');
+  });
+
+  it('counts running analyses: 304 used admits, 305 refuses with one running', () => {
+    const at304 = withLedger(304).controller;
+    at304.begin();
+    expect(at304.admits()).toBe(true);
+
+    const at305 = withLedger(305).controller;
+    at305.begin();
+    expect(at305.admits()).toBe(false);
+  });
+
+  it('releases a reservation when the analysis ends, once, and notifies', () => {
+    const { controller } = withLedger(305);
+    const end = controller.begin();
+    const heard = jest.fn();
+    controller.onChange(heard);
+    expect(controller.status().reserved).toBe(48);
+
+    end();
+    end();
+
+    expect(controller.status().reserved).toBe(0);
+    expect(controller.admits()).toBe(true);
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it('records one entry per request it sends, and reports usage', async () => {
+    const { controller, ledger } = withLedger(0);
+    const fake = fakeClient();
+    const wrapped = controller.wrap(fake.client);
+    await wrapped('s', 'a', SIGNAL);
+    await wrapped('s', 'b', SIGNAL);
+    expect(ledger.used()).toBe(2);
+    expect(controller.status()).toMatchObject({ used: 2, limit: 400 });
+  });
+
+  it('refuses to send once 400 requests are counted, instead of sending', async () => {
+    const { controller } = withLedger(400);
+    const fake = fakeClient();
+    await expect(
+      controller.wrap(fake.client)('s', 'u', SIGNAL),
+    ).rejects.toMatchObject({
+      kind: 'limit',
+    });
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('lets a running analysis keep sending while new ones are refused', async () => {
+    const { controller } = withLedger(352);
+    controller.begin();
+    expect(controller.admits()).toBe(false);
+    const fake = fakeClient();
+    await expect(
+      controller.wrap(fake.client)('s', 'u', SIGNAL),
+    ).resolves.toEqual({});
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it('says when the limit resets, and reopens on one timer at that time', () => {
+    const { controller, timers } = withLedger(360);
+    const heard = jest.fn();
+    controller.onChange(heard);
+
+    expect(controller.refusal()).toBe('usage limit reached');
+    // 360 + 48 = 408 > 400: 8 entries must age out; all were sent at 0.
+    expect(controller.gate().resetsAt).toBe(USAGE_WINDOW_MS);
+    expect(timers.pendingCount).toBe(1);
+    controller.refusal();
+    expect(timers.pendingCount).toBe(1);
+
+    timers.advance(USAGE_WINDOW_MS);
+
+    expect(controller.admits()).toBe(true);
+    expect(heard).toHaveBeenCalled();
+    expect(timers.pendingCount).toBe(0);
+  });
+
+  it('sets no timer when only running reservations block, and reopens when one ends', () => {
+    const { controller, timers } = withLedger(0);
+    // 7 running hold 336; an 8th makes 384 and a 9th would need 432 > 400.
+    for (let i = 0; i < 7; i++) {
+      controller.begin();
+    }
+    const end = controller.begin();
+    expect(controller.admits()).toBe(false);
+    expect(controller.gate().resetsAt).toBeUndefined();
+    expect(timers.pendingCount).toBe(0);
+    end();
+    expect(controller.admits()).toBe(true);
   });
 });

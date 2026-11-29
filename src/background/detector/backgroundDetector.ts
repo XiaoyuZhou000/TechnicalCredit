@@ -20,6 +20,12 @@ export interface BackgroundDetectorOptions {
   readonly mode: DetectorMode;
   /** Asked on every real-mode call, so the gate can open or close while the agent runs. */
   readonly liveCalls: () => LiveCallGate;
+  /**
+   * Card 15: called when a real-mode analysis passes the gate, and the function it returns once
+   * that analysis ends, however it ends. The composition root binds the live controller's
+   * `begin`, so a running analysis holds its share of the usage limit.
+   */
+  readonly liveSession?: () => () => void;
 }
 
 function versionOf(inner: Detector): string {
@@ -43,6 +49,7 @@ export class BackgroundDetector implements Detector {
   private readonly mock: Detector;
   private readonly real: Detector;
   private readonly liveCalls: () => LiveCallGate;
+  private readonly liveSession?: () => () => void;
   private readonly listeners = new Set<(version: string) => void>();
   private readonly unsubscribes: (() => void)[] = [];
 
@@ -51,6 +58,7 @@ export class BackgroundDetector implements Detector {
     this.real = options.real;
     this.currentMode = options.mode;
     this.liveCalls = options.liveCalls;
+    this.liveSession = options.liveSession;
     for (const [mode, inner] of [
       ['mock', this.mock],
       ['real', this.real],
@@ -122,10 +130,16 @@ export class BackgroundDetector implements Detector {
         failure: { kind: 'skipped', reason: 'live-disabled' },
       };
     }
-    const result = await (mode === 'mock' ? this.mock : this.real).analyse(
-      input,
-      signal,
-    );
+    const end = mode === 'real' ? this.liveSession?.() : undefined;
+    let result: DetectorResult;
+    try {
+      result = await (mode === 'mock' ? this.mock : this.real).analyse(
+        input,
+        signal,
+      );
+    } finally {
+      end?.();
+    }
     if (!result.ok) {
       return result;
     }

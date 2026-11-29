@@ -18,6 +18,7 @@ import {
   LiveController,
   modeAdmission,
 } from '@/background/live/liveController';
+import { USAGE_WINDOW_MS, UsageLedger } from '@/background/live/usageLedger';
 import { Scheduler, type Admission } from '@/background/scheduler/scheduler';
 import { createFakeTimers } from '@/test/background/fakeTimers';
 import { createMemoryCacheStore } from '@/test/background/memoryCacheStore';
@@ -433,5 +434,180 @@ describe('US1: live analysis is off until enabled (card 15)', () => {
     realMode.detector.setMode('mock');
     // The switch is a version change; the held work drains as mock work.
     expect(realMode.mock.calls).toHaveLength(1);
+  });
+});
+
+/** Sends `requests` through the client for each analysis, as the real detector's types would. */
+class RequestingDetector implements Detector {
+  readonly id = 'claude';
+  readonly version = '1';
+  readonly analysed: string[] = [];
+  running = 0;
+  maxRunning = 0;
+
+  constructor(
+    private readonly client: (
+      s: string,
+      u: string,
+      signal: AbortSignal,
+    ) => Promise<unknown>,
+    private readonly requests = 8,
+  ) {}
+
+  async analyse(
+    input: DetectorInput,
+    signal: AbortSignal,
+  ): Promise<DetectorResult> {
+    this.analysed.push(input.content);
+    this.running++;
+    this.maxRunning = Math.max(this.maxRunning, this.running);
+    try {
+      await Promise.all(
+        Array.from({ length: this.requests }, (_, i) =>
+          this.client('s', `${i}`, signal),
+        ),
+      );
+      return {
+        ok: true,
+        output: {
+          detectorId: this.id,
+          detectorVersion: this.version,
+          findings: [],
+        },
+      };
+    } catch (error) {
+      return { ok: false, failure: { kind: 'failed', message: String(error) } };
+    } finally {
+      this.running--;
+    }
+  }
+}
+
+function usageSetup(alreadyUsed = 0) {
+  const timers = createFakeTimers();
+  const store = createMemoryCacheStore();
+  const ledger = new UsageLedger({ store, windowId: 'w', clock: timers });
+  for (let i = 0; i < alreadyUsed; i++) {
+    ledger.record();
+  }
+  const controller = new LiveController({
+    clock: timers,
+    enabled: () => true,
+    trusted: () => true,
+    credentialPresent: () => true,
+    ledger,
+  });
+  let sent = 0;
+  const client = controller.wrap(() => {
+    sent++;
+    return Promise.resolve({});
+  });
+  const real = new RequestingDetector(client);
+  const detector = new BackgroundDetector({
+    mock: new ScriptedDetector('mock'),
+    real,
+    mode: 'real',
+    liveCalls: () =>
+      controller.gate().open
+        ? { permitted: true }
+        : { permitted: false, reason: 'closed' },
+    liveSession: () => controller.begin(),
+  });
+  const cache = new ResultCache({
+    store: createMemoryCacheStore(),
+    now: () => 0,
+  });
+  const lines: string[] = [];
+  const scheduler = new Scheduler({
+    inner: { submit: () => {}, closed: () => {} },
+    detector,
+    cache,
+    hash: sha256Hex,
+    log: (line) => lines.push(line),
+    clock: timers,
+    quietMs: 0,
+    cooldownMs: 0,
+    maxConcurrent: 2,
+    admission: modeAdmission({ detector, controller }),
+  });
+  return {
+    timers,
+    ledger,
+    controller,
+    real,
+    scheduler,
+    cache,
+    lines,
+    sent: () => sent,
+  };
+}
+
+/** Lets settlements chain through, however many there are. */
+async function settleAll(): Promise<void> {
+  for (let i = 0; i < 50; i++) {
+    await settle();
+  }
+}
+
+describe('US3: workspace-wide usage stays bounded (card 15)', () => {
+  it('runs at most 2 at once and never exceeds 400 requests with 20 files (SC-002)', async () => {
+    const { scheduler, real, sent, ledger } = usageSetup(300);
+    twenty().forEach((s) => scheduler.submit(s));
+    await settleAll();
+
+    expect(real.maxRunning).toBeLessThanOrEqual(2);
+    // 300 used: each analysis needs 48 free, so analyses stop once used + 48 > 400.
+    expect(sent()).toBeLessThanOrEqual(100);
+    expect(ledger.used()).toBeLessThanOrEqual(400);
+    expect(ledger.used() + 48).toBeGreaterThan(400);
+    expect(scheduler.pendingCount()).toBe(20 - real.analysed.length);
+  });
+
+  it('serves cache hits while the limit holds', async () => {
+    const { scheduler, cache, lines } = usageSetup(400);
+    const a = snap('A', 'a');
+    await cache.store(
+      {
+        ...identityOf(a),
+        detectorId: 'technicalcredit',
+        detectorVersion: 'claude:1',
+      },
+      {
+        ok: true,
+        output: {
+          detectorId: 'technicalcredit',
+          detectorVersion: 'claude:1',
+          findings: [],
+        },
+      },
+    );
+    scheduler.submit(a);
+    expect(lines.some((l) => l.includes(' cache hit '))).toBe(true);
+    expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  it("resumes after entries age out, with only each file's latest content", async () => {
+    const { scheduler, real, timers } = usageSetup(400);
+    scheduler.submit(snap('A', 'old', 1));
+    const latest = snap('A', 'new', 2);
+    scheduler.submit(latest);
+    expect(real.analysed).toHaveLength(0);
+
+    timers.advance(USAGE_WINDOW_MS);
+    await settleAll();
+
+    expect(real.analysed).toEqual([latest.content]);
+  });
+
+  it('adds no request for repeated or unchanged events', async () => {
+    const { scheduler, sent } = usageSetup(0);
+    const a = snap('A', 'a');
+    scheduler.submit(a);
+    await settleAll();
+    const after = sent();
+    scheduler.submit({ ...a, trigger: 'save' });
+    scheduler.submit({ ...a, trigger: 'activate' });
+    await settleAll();
+    expect(sent()).toBe(after);
   });
 });

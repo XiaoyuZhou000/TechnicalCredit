@@ -1,6 +1,7 @@
 import type { BackgroundDetector } from '@/background/detector/backgroundDetector';
-import type { Clock } from '@/background/scheduler/clock';
 import { LiveCallError } from '@/background/live/liveErrors';
+import type { UsageLedger } from '@/background/live/usageLedger';
+import type { Clock } from '@/background/scheduler/clock';
 import type { Admission } from '@/background/scheduler/scheduler';
 import type { ClaudeClient } from '@/detection/detectTechnicalCredit';
 
@@ -31,10 +32,20 @@ export interface LiveStatus {
   readonly enabled: boolean;
   readonly gate: LiveGateState;
   readonly credential: CredentialState;
+  /** Requests sent in the last 24 hours on this machine. */
   readonly used: number;
+  /** 0 when no ledger is attached (tests only). */
   readonly limit: number;
+  /** Held back for analyses running in this window. */
   readonly reserved: number;
 }
+
+/** The most top-level types one live analysis may cover (spec FR-009). */
+export const MAX_LIVE_TYPES = 3;
+/** 8 heuristic requests, then at most one ADR check per candidate finding. */
+export const MAX_REQUESTS_PER_TYPE = 16;
+/** What a running analysis holds back from the usage limit: its worst case (research R2). */
+export const RESERVE_PER_ANALYSIS = MAX_LIVE_TYPES * MAX_REQUESTS_PER_TYPE;
 
 export interface LiveControllerOptions {
   readonly clock: Clock;
@@ -44,6 +55,8 @@ export interface LiveControllerOptions {
   readonly trusted: () => boolean;
   /** Whether a key is configured at all; its value never reaches this module. */
   readonly credentialPresent: () => boolean;
+  /** The machine-wide usage ledger. Without one there is no usage limit (tests only). */
+  readonly ledger?: UsageLedger;
 }
 
 /** Words for the log line `waiting for live (<reason>)` and the status page. */
@@ -60,17 +73,22 @@ export const GATE_REASON_TEXT: Readonly<Record<LiveGateReason, string>> = {
 /**
  * Card 15: the owner of the live-call gate. It decides whether a real-mode analysis may start
  * (`Admission`, asked by the scheduler before a call takes a slot) and whether a real-mode call
- * may be made (`gate()`, asked by the background detector). State is read when asked, so a view
- * is never stale (principle VIII). Never imports `vscode` or the SDK.
+ * may be made (`gate()`, asked by the background detector), and counts every request it lets
+ * through. State is read when asked, so a view is never stale (principle VIII). Holds at most one
+ * timer, for the end of a pause or the reset of the usage limit. Never imports `vscode` or the SDK.
  */
 export class LiveController implements Admission {
   private readonly clock: Clock;
   private readonly enabled: () => boolean;
   private readonly trusted: () => boolean;
   private readonly credentialPresent: () => boolean;
+  private readonly ledger?: UsageLedger;
   private readonly listeners = new Set<() => void>();
   /** Set by a rejected key; cleared only by `retry()`. */
   private credentialInvalid = false;
+  /** Analyses admitted and not yet ended, each holding `RESERVE_PER_ANALYSIS`. */
+  private running = 0;
+  private timer?: { readonly handle: unknown; readonly due: number };
   private disposed = false;
 
   constructor(options: LiveControllerOptions) {
@@ -78,13 +96,20 @@ export class LiveController implements Admission {
     this.enabled = options.enabled;
     this.trusted = options.trusted;
     this.credentialPresent = options.credentialPresent;
+    this.ledger = options.ledger;
   }
 
   gate(): LiveGateState {
     const reason = this.reason();
-    return reason === undefined
-      ? Object.freeze({ open: true })
-      : Object.freeze({ open: false, reason });
+    if (reason === undefined) {
+      return Object.freeze({ open: true });
+    }
+    const resetsAt = reason === 'limit' ? this.resetsAt() : undefined;
+    return Object.freeze({
+      open: false,
+      reason,
+      ...(resetsAt !== undefined && { resetsAt }),
+    });
   }
 
   admits(): boolean {
@@ -93,7 +118,13 @@ export class LiveController implements Admission {
 
   refusal(): string | undefined {
     const reason = this.reason();
-    return reason === undefined ? undefined : GATE_REASON_TEXT[reason];
+    if (reason === undefined) {
+      return undefined;
+    }
+    // Asked by the scheduler as it queues the work: make sure a wake-up exists for when the
+    // limit resets, even if another window's requests are what filled it.
+    this.schedule();
+    return GATE_REASON_TEXT[reason];
   }
 
   credential(): CredentialState {
@@ -108,10 +139,27 @@ export class LiveController implements Admission {
       enabled: this.enabled(),
       gate: this.gate(),
       credential: this.credential(),
-      used: 0,
-      limit: 0,
-      reserved: 0,
+      used: this.ledger?.used() ?? 0,
+      limit: this.ledger?.limit ?? 0,
+      reserved: this.running * RESERVE_PER_ANALYSIS,
     });
+  }
+
+  /**
+   * One real-mode analysis starts: it holds back its worst case from the usage limit until the
+   * returned `end` is called, which is safe to call more than once.
+   */
+  begin(): () => void {
+    this.running++;
+    let ended = false;
+    return () => {
+      if (ended) {
+        return;
+      }
+      ended = true;
+      this.running--;
+      this.changed();
+    };
   }
 
   /**
@@ -130,6 +178,7 @@ export class LiveController implements Admission {
 
   /** For the composition root: the enablement, trust or key may have changed. */
   changed(): void {
+    this.schedule();
     this.notify();
   }
 
@@ -139,14 +188,14 @@ export class LiveController implements Admission {
    */
   retry(): void {
     this.credentialInvalid = false;
-    this.notify();
+    this.changed();
   }
 
   /**
    * Wraps the Claude client the real detector uses. Each request first checks that nothing has
-   * closed the gate since the analysis started (a rejected key, say); a `LiveCallError` thrown
-   * by the client closes the gate as its kind says, then fails the request as before. It never
-   * retries.
+   * closed the gate since the analysis started (a rejected key, say) and that the usage limit
+   * isn't reached, then is counted before it is sent. A `LiveCallError` thrown by the client
+   * closes the gate as its kind says, then fails the request as before. It never retries.
    */
   wrap(client: ClaudeClient): ClaudeClient {
     return async (systemPrompt, userMessage, signal) => {
@@ -156,6 +205,13 @@ export class LiveController implements Admission {
           'other',
           `live calls closed: ${GATE_REASON_TEXT[refused]}`,
         );
+      }
+      if (this.ledger !== undefined) {
+        if (this.ledger.used() >= this.ledger.limit) {
+          throw new LiveCallError('limit', GATE_REASON_TEXT.limit);
+        }
+        this.ledger.record();
+        this.changed();
       }
       try {
         return await client(systemPrompt, userMessage, signal);
@@ -171,13 +227,18 @@ export class LiveController implements Admission {
   dispose(): void {
     this.disposed = true;
     this.listeners.clear();
-  }
-
-  protected now(): number {
-    return this.clock.now();
+    this.clearTimer();
   }
 
   private reason(): LiveGateReason | undefined {
+    return this.sendRefusal() ?? (this.limitReached() ? 'limit' : undefined);
+  }
+
+  /**
+   * Whether a request of an analysis already admitted may still be sent. Unlike admission, it
+   * ignores the reservation for new analyses: a running analysis already holds its own.
+   */
+  private sendRefusal(): LiveGateReason | undefined {
     if (!this.enabled()) {
       return 'off';
     }
@@ -193,18 +254,62 @@ export class LiveController implements Admission {
     return undefined;
   }
 
-  /**
-   * Whether a request of an analysis already admitted may still be sent. Unlike admission, this
-   * ignores the reservation for new analyses: a running analysis already holds its own.
-   */
-  private sendRefusal(): LiveGateReason | undefined {
-    return this.reason();
+  /** A new analysis must fit with every running one at its worst case (research R2). */
+  private overBy(): number {
+    if (this.ledger === undefined) {
+      return 0;
+    }
+    return (
+      this.ledger.used() +
+      RESERVE_PER_ANALYSIS * (this.running + 1) -
+      this.ledger.limit
+    );
+  }
+
+  private limitReached(): boolean {
+    return this.overBy() > 0;
+  }
+
+  /** When enough counted requests age out; `undefined` if only running reservations block. */
+  private resetsAt(): number | undefined {
+    const over = this.overBy();
+    return over > 0 ? this.ledger?.freeAt(over) : undefined;
   }
 
   private react(error: LiveCallError): void {
     if (error.kind === 'auth' && !this.credentialInvalid) {
       this.credentialInvalid = true;
-      this.notify();
+      this.changed();
+    }
+  }
+
+  /** Keeps the one timer on the next time the gate can reopen by itself, or clears it. */
+  private schedule(): void {
+    if (this.disposed) {
+      return;
+    }
+    const due = this.reason() === 'limit' ? this.resetsAt() : undefined;
+    if (due === this.timer?.due) {
+      return;
+    }
+    this.clearTimer();
+    if (due === undefined) {
+      return;
+    }
+    const handle = this.clock.setTimeout(
+      () => {
+        this.timer = undefined;
+        this.changed();
+      },
+      Math.max(0, due - this.clock.now()),
+    );
+    this.timer = { handle, due };
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== undefined) {
+      this.clock.clearTimeout(this.timer.handle);
+      this.timer = undefined;
     }
   }
 
