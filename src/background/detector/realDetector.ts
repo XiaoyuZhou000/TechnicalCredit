@@ -58,6 +58,12 @@ export interface RealDetectorOptions {
   ) => Promise<EnumerationResult>;
   /** Defaults to the prompts, model and logic revision as built. */
   readonly fingerprintInputs?: FingerprintInputs;
+  /**
+   * Card 15: the most top-level types one analysis may cover; a file with more is skipped
+   * (`too-many-types`) before any call. No cap when absent; the composition root passes
+   * `MAX_LIVE_TYPES`.
+   */
+  readonly maxTypes?: number;
 }
 
 function defaultFileName(fileUri: string): string {
@@ -92,6 +98,7 @@ export class RealDetector implements Detector {
   private readonly fileNameOf: (fileUri: string) => string;
   private readonly enumerate: NonNullable<RealDetectorOptions['enumerate']>;
   private readonly clock: RealDetectorOptions['clock'];
+  private readonly maxTypes?: number;
 
   constructor(options: RealDetectorOptions) {
     this.client = options.client;
@@ -99,6 +106,7 @@ export class RealDetector implements Detector {
     this.adrsFor = options.adrsFor;
     this.fileNameOf = options.fileNameOf ?? defaultFileName;
     this.enumerate = options.enumerate ?? enumerateConstructs;
+    this.maxTypes = options.maxTypes;
     this.version = detectorFingerprint(
       options.fingerprintInputs ?? currentFingerprintInputs(),
     );
@@ -156,6 +164,14 @@ export class RealDetector implements Detector {
     const { constructs } = enumeration;
     if (constructs.length === 0) {
       return this.success([]);
+    }
+    // Card 15: a skip, like a syntax error, sends nothing, is never cached and isn't retried
+    // until the content changes.
+    if (this.maxTypes !== undefined && constructs.length > this.maxTypes) {
+      return {
+        ok: false,
+        failure: { kind: 'skipped', reason: 'too-many-types' },
+      };
     }
 
     const adrs = this.adrsFor(input);

@@ -80,6 +80,9 @@ function latestCell(file: FileStatus): string {
   if (latest === undefined) {
     return '—';
   }
+  if (latest.skipped === 'too-many-types') {
+    return escapeHtml(`too large for live analysis (v${latest.version})`);
+  }
   if (latest.skipped !== undefined) {
     return escapeHtml(
       `skipped: ${latest.skipped.replace('-', ' ')} (v${latest.version})`,

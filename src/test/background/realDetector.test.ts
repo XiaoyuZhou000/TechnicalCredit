@@ -627,3 +627,104 @@ describe('realDetector module', () => {
     });
   });
 });
+
+describe('RealDetector per-analysis cap (card 15 US4)', () => {
+  /** FOUR_TYPES without its enum: three top-level types. */
+  const THREE_TYPES = FOUR_TYPES.replace('enum E {\n  ONE, TWO\n}\n', '');
+
+  test('skips a file over the cap before any call, ADR read or timer', async () => {
+    const timers = createFakeTimers();
+    const { claude, detector, adrRequests } = setup(
+      {},
+      { maxTypes: 3, clock: timers },
+    );
+
+    const result = await detector.analyse(
+      input(FOUR_TYPES),
+      new AbortController().signal,
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      failure: { kind: 'skipped', reason: 'too-many-types' },
+    });
+    expect(claude.calls).toHaveLength(0);
+    expect(adrRequests).toHaveLength(0);
+    expect(timers.pendingCount).toBe(0);
+  });
+
+  test('analyses a file at the cap in full', async () => {
+    const { claude, detector } = setup({}, { maxTypes: 3 });
+    expect(THREE_TYPES).not.toContain('enum E');
+
+    const result = await detector.analyse(
+      input(THREE_TYPES),
+      new AbortController().signal,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(new Set(claude.calls.map(typeOf))).toEqual(new Set(['A', 'I', 'B']));
+  });
+
+  test('takes any cap, and none by default', async () => {
+    const capped = setup({}, { maxTypes: 4 });
+    expect(
+      (
+        await capped.detector.analyse(
+          input(FOUR_TYPES),
+          new AbortController().signal,
+        )
+      ).ok,
+    ).toBe(true);
+
+    const uncapped = setup();
+    expect(
+      (
+        await uncapped.detector.analyse(
+          input(FOUR_TYPES),
+          new AbortController().signal,
+        )
+      ).ok,
+    ).toBe(true);
+  });
+
+  test('caches nothing for a skipped file, and analyses it once edited down to the cap', async () => {
+    const { claude, detector } = setup({}, { maxTypes: 3 });
+    const cache = new ResultCache({
+      store: createMemoryCacheStore(),
+      now: () => 0,
+    });
+    const lines: string[] = [];
+    const scheduler = new Scheduler({
+      inner: { submit: () => undefined, closed: () => undefined },
+      detector,
+      cache,
+      hash: sha256Hex,
+      log: (line) => lines.push(line),
+      clock: createFakeTimers(),
+      quietMs: 0,
+      cooldownMs: 0,
+    });
+    const snapshotOf = (content: string, version: number) => ({
+      workspaceId: W,
+      fileUri: URI,
+      languageId: 'java' as const,
+      version,
+      content,
+      trigger: 'edit' as const,
+      observedAt: 0,
+    });
+
+    scheduler.submit(snapshotOf(FOUR_TYPES, 1));
+    await settle();
+    expect(lines.some((l) => l.includes('skipped: too many types'))).toBe(true);
+    expect(lines.some((l) => l.includes('cache stored'))).toBe(false);
+    expect(claude.calls).toHaveLength(0);
+
+    scheduler.submit(snapshotOf(THREE_TYPES, 2));
+    for (let i = 0; i < 20; i++) {
+      await settle();
+    }
+    expect(claude.calls.length).toBeGreaterThan(0);
+  });
+});

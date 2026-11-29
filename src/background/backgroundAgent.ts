@@ -21,6 +21,7 @@ import {
 import {
   GATE_REASON_TEXT,
   LiveController,
+  MAX_LIVE_TYPES,
   modeAdmission,
   type LiveGateReason,
 } from '@/background/live/liveController';
@@ -204,6 +205,7 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
     adrsFor: () => adrs.read(),
     clock: realClock,
     fileNameOf: (fileUri) => vscode.Uri.parse(fileUri).fsPath,
+    maxTypes: MAX_LIVE_TYPES,
   });
   const detector = new BackgroundDetector({
     mock,
