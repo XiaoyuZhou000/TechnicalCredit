@@ -7,10 +7,12 @@ uses that evidence, together with edit patterns and call cost, to judge the quie
 Raw evidence, metadata only:
 
 - `ba-15a-live-runs.json`: the live sample;
-- `ba-15a-replay.json`: the offline replay.
+- `ba-15a-replay.json`: the offline replay;
+- `ba-15a-cooldown.json`: the cooldown study (added after review);
+- `ba-15a-live-traces.json`: the live trace check (added after review).
 
-Both can be regenerated, with `npm run measure:live` (billed, approval required) and
-`UPDATE_REPLAY=1 npx jest src/test/measurement/replay.test.ts`. No prompts, source text,
+They can be regenerated with `npm run measure:live` and `npm run measure:live-traces` (both
+billed, approval required), and with `UPDATE_REPLAY=1 npx jest src/test/measurement`. No prompts, source text,
 findings or keys are recorded.
 
 ## Environment
@@ -118,42 +120,130 @@ The replay runs the real scheduler on a simulated clock (`src/measurement/replay
 **Per call,** a saved call is worth about 8 requests per type: about 7.9 k input and 1.7 k
 output tokens per type.
 
+## Cooldown for integration: time to a current result
+
+Added after review of PR #19. The question is how long, after a developer stops typing, until
+the analysis of what they see is available, and what each cooldown costs in Claude requests.
+
+**A pause** is an edit followed by at least 10 s without another, or the last edit of a
+pattern. For each pause, the study measures the time until a current result for that content
+exists (a finished analysis or a cache hit). **Missed** means the next edit came first, so the
+developer never saw a current result for that pause.
+
+### Offline study (real scheduler, 3 s quiet period)
+
+`ba-15a-cooldown.json`, regenerated with
+`UPDATE_REPLAY=1 npx jest src/test/measurement/cooldownStudy.test.ts`.
+
+- **Patterns:** 6, the five above plus a 4-minute `work-session` with short, medium and long
+  pauses, an undo and saves. 16 pauses in total.
+- **Detector time and tokens:** from the live sample. A 1-type file takes 8.8 s (the mean of
+  its two runs) and a 3-type file 22.5 s. Each type costs 8 requests, 7 914 input and 1 734
+  output tokens.
+
+**1-type file (8.8 s detector):**
+
+| Cooldown | Pauses served | Median wait¹ | Worst wait |  Calls | Requests | Input / output tokens |
+| -------: | ------------: | -----------: | ---------: | -----: | -------: | --------------------: |
+|      0 s |         15/16 |       11.8 s |     15.6 s |     21 |      168 |          166 k / 36 k |
+|      5 s |         15/16 |       11.8 s |     17.4 s |     19 |      152 |          150 k / 33 k |
+| **10 s** |     **15/16** |   **11.8 s** | **24.5 s** | **18** |  **144** |      **142 k / 31 k** |
+|     15 s |         14/16 |       11.8 s |     30.6 s |     18 |      144 |          142 k / 31 k |
+|     20 s |         14/16 |       14.8 s |     35.0 s |     17 |      136 |          135 k / 29 k |
+|     30 s |         13/16 |       28.7 s |     38.2 s |     16 |      128 |          127 k / 28 k |
+|     60 s |         11/16 |       28.4 s |     68.2 s |     12 |       96 |           95 k / 21 k |
+
+**3-type file (22.5 s detector):**
+
+| Cooldown | Pauses served | Median wait¹ | Worst wait |  Calls | Requests | Input / output tokens |
+| -------: | ------------: | -----------: | ---------: | -----: | -------: | --------------------: |
+|      0 s |          9/16 |       39.6 s |     43.1 s |     18 |      432 |          427 k / 94 k |
+|      5 s |          9/16 |       43.4 s |     46.1 s |     17 |      408 |          404 k / 88 k |
+| **10 s** |      **8/16** |   **missed** | **45.7 s** | **16** |  **384** |      **380 k / 83 k** |
+|     30 s |          7/16 |       missed |     65.7 s |     13 |      312 |          309 k / 68 k |
+|     60 s |          6/16 |       missed |     95.7 s |     12 |      288 |          285 k / 62 k |
+
+¹ The median over all 16 pauses, with missed pauses counted as never answered, so a longer
+cooldown can't look faster by missing more pauses. "Missed" means more than half the pauses
+were never answered. The worst wait is over the pauses that were answered.
+
+- **1-type file:**
+  - **Up to 10 s** the cooldown costs no freshness: 15 of 16 pauses served, with a median of
+    11.8 s, the same as no cooldown. Requests fall 14 % (168 → 144).
+  - **Beyond 10 s,** pauses start to be missed. At 30 s, 2 more are missed than at 10 s, and
+    the median wait rises to 28.7 s, for 11 % fewer requests (144 → 128).
+- **3-type file:**
+  - **Detector time dominates.** A 22.5 s analysis misses most pauses shorter than about 25 s,
+    whatever the cooldown.
+  - **Compared with 30 s,** 10 s serves one more pause and cuts the worst wait from 65.7 s to
+    45.7 s, for 23 % more requests (312 → 384).
+
+### Live check on real edit timings
+
+`ba-15a-live-traces.json`, run with `npm run measure:live-traces`, approved in chat with a
+budget of 56 requests, and 48 used.
+
+- **What ran:** the `recorded-f5` pattern (the edit timings of a real F5 session: 3 pauses over
+  55 s) in real time.
+- **The path:** the real scheduler, a 3 s quiet period, the real detector and Claude on
+  `OneA.java` (1 type).
+- **Cooldowns:** 10 s, then 30 s.
+
+| Cooldown | Calls | Requests | Input / output tokens | Detector time per call | Wait after each pause (live) | Same pauses, offline model |
+| -------: | ----: | -------: | --------------------: | ---------------------: | ---------------------------: | -------------------------: |
+| **10 s** |     3 |       24 |        27 309 / 6 025 |        8.5, 8.1, 8.5 s |       **11.6, 11.1, 11.5 s** |         11.8, 11.8, 11.8 s |
+|     30 s |     3 |       24 |        27 309 / 6 239 |        9.4, 8.4, 8.9 s |       12.4, **31.8, 34.4 s** |         11.8, 31.6, 34.1 s |
+
+- **Agreement:** the live waits are within 0.8 s of the offline model at every pause, with the
+  same calls and requests. The offline study's numbers are therefore a fair guide for the real
+  path.
+- **On a real editing session,** a 30 s cooldown added 20–23 s to two of the three pauses and
+  saved no requests at all.
+
 ## Recommendation
 
-**Keep both defaults for now: a 3 s quiet period and a 30 s cooldown.** Revisit the cooldown
-once card 15 is in place.
+**For integration: a 3 s quiet period and a 10 s cooldown.**
 
-- **Quiet period, 3 s:** supported by the evidence, so it is kept.
-  - The replay favours it at the low and median detector times. Shorter values start calls in
-    the middle of a typing burst, and those results are stale before they finish.
-  - It doesn't follow from network latency. Detector time (8–23 s) is far longer than any
-    candidate, so the quiet period is set by edit gaps, not by the API.
-- **Cooldown, 30 s:** kept, but the evidence points to a possible reduction to about 10 s. It
-  isn't strong enough yet (constitution IV, spec FR-017).
-  - **For 10 s:** it cuts the time to a current result by about 41 % at the median detector
-    time (157.6 s → 92.9 s summed), for about one more call per five patterns.
-  - **Against changing now:**
-    - at the slow end (3 types, 22.5 s), 10 s brings no freshness and costs 25 % more calls;
-    - live background calls are still disabled, and card 15's usage limits don't exist, so a
-      shorter cooldown would raise call volume with no global bound in place;
-    - the sample is small (one or two runs per size).
-- **No default changed.** `DEFAULT_QUIET_MS` (3000) and `DEFAULT_COOLDOWN_MS` (30 000) stay as
-  they are.
+- **Quiet period, 3 s:**
+  - **What the replay shows:** it is the best or tied for best at the low and median detector
+    times. Shorter quiet periods start calls in the middle of a typing burst, and those results
+    are stale before they finish.
+  - **Why not latency:** the quiet period is set by edit gaps, not by network latency.
+- **Cooldown, 10 s:** it is the longest cooldown that costs no freshness on 1-type files.
+  - **Against no cooldown:** 15 of 16 pauses served and a 11.8 s median, the same as 0 s, with
+    14 % fewer requests.
+  - **Against 30 s:** the median wait falls from 28.7 s to 11.8 s, and 2 more pauses are
+    served, for 12.5 % more requests (1-type) or 23 % more (3-type).
+  - **Live confirmation:** 11.1–11.6 s waits against 31.8–34.4 s at 30 s, for the same 24
+    requests.
+  - **Why not 0 s:** a 0 s cooldown removes the per-file limit on call rate. A continuously
+    edited file would be re-analysed back to back.
+
+**Conditions before enabling real background analysis with these values:**
+
+1. **Card 15's controls are in place:** explicit live enablement, a valid credential, and a
+   global request budget with a per-analysis cap.
+   - **Per file:** with a 3 s / 10 s setting, a continuously edited file can start a new
+     analysis about every 22 s (1 type: 3 s quiet + 8.8 s detector + 10 s cooldown), about 22
+     requests a minute. A 3-type file manages about every 36 s, about 40 requests a minute.
+   - **Overall:** with the global limit of 2 concurrent calls, that is at most about 80
+     requests a minute. The budget must bound this.
+2. **Keep the limits that bound this today:** one call per file (in-flight deduplication), and
+   the global limit of 2 concurrent calls.
+3. **ADRs:** where a workspace has ADRs, each candidate adds an ADR-matching request.
+   Re-measure request counts there before relying on these figures.
+4. **First live sessions:** watch the `timing` lines. If detector time per type differs much
+   from 8–9 s, re-run the study (`npm run measure:live`, then `UPDATE_REPLAY=1 npx jest
+src/test/measurement`).
 
 ## Uncertainty and data still needed
 
-- **Small sample:**
-  - one run each for 2 and 3 types, and two runs for 1 type;
-  - one model, one machine, one time of day, so API latency may vary;
-  - no ADR matching, which adds up to one request per candidate in a second phase and would
-    lengthen each type.
-- **Mostly synthetic patterns:**
-  - only `recorded-f5` comes from real editing (one short session);
-  - the call and stale counts depend on the mix of patterns chosen.
-- **Not measured here:** result delivery (card 17, `delivery=n/a`), and concurrency with more
-  than one file at once (the global limit of 2).
-- **Before changing the cooldown:**
-  - card 15's usage limits in place;
-  - at least 5 live runs per type count, including ADR matching;
-  - edit timings from several real sessions;
-  - prices, so the extra calls can be costed.
+- **Small live sample:**
+  - one or two runs per type count;
+  - one live trace pattern, run once per cooldown;
+  - one model, one machine, one day, so API latency may vary.
+- **Mostly synthetic patterns:** only `recorded-f5` comes from real editing. The served counts
+  depend on the pattern mix.
+- **No ADR matching** was measured. It adds requests in a second phase and lengthens each type.
+- **Not measured here:** result delivery (card 17, `delivery=n/a`), and several files edited at
+  once (the global limit of 2).
