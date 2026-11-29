@@ -107,7 +107,8 @@
     "format:check": "prettier --check .",
     "opro": "esbuild scripts/opro.ts --bundle --platform=node --external:@anthropic-ai/sdk --external:dotenv --outfile=dist/opro.js && node dist/opro.js",
     "measure:live": "esbuild src/measurement/liveLatency.ts --bundle --platform=node --external:@anthropic-ai/sdk --external:dotenv --external:web-tree-sitter --outfile=dist/measure-live.js && node dist/measure-live.js",
-    "measure:live-traces": "esbuild src/measurement/liveTracesMain.ts --bundle --platform=node --external:@anthropic-ai/sdk --external:dotenv --external:web-tree-sitter --outfile=dist/measure-live-traces.js && node dist/measure-live-traces.js"
+    "measure:live-traces": "esbuild src/measurement/liveTracesMain.ts --bundle --platform=node --external:@anthropic-ai/sdk --external:dotenv --external:web-tree-sitter --outfile=dist/measure-live-traces.js && node dist/measure-live-traces.js",
+    "measure:live-controls": "esbuild src/measurement/liveControlsMain.ts --bundle --platform=node --external:@anthropic-ai/sdk --external:dotenv --external:web-tree-sitter --outfile=dist/measure-live-controls.js && node dist/measure-live-controls.js"
   },
   "jest": {
     "preset": "ts-jest",
