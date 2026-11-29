@@ -422,12 +422,10 @@ describe('live session around real-mode analyses (card 15, contract §4)', () =>
 
   it('ends even when the real detector fails', async () => {
     const { detector, real, events } = withSession('real');
-    jest
-      .spyOn(real, 'analyse')
-      .mockResolvedValue({
-        ok: false,
-        failure: { kind: 'failed', message: 'x' },
-      });
+    jest.spyOn(real, 'analyse').mockResolvedValue({
+      ok: false,
+      failure: { kind: 'failed', message: 'x' },
+    });
     await detector.analyse(INPUT, signal());
     expect(events).toEqual(['begin', 'end']);
   });
