@@ -2,7 +2,7 @@
 
 Card BA-15A (Sprint 2). This report measures how long a live background analysis takes, and
 uses that evidence, together with edit patterns and call cost, to judge the quiet period
-(debounce, 3 s) and the cooldown (30 s).
+(debounce, 3 s) and the cooldown (30 s before this card, 10 s after it; see "Decision").
 
 Raw evidence, metadata only:
 
@@ -233,8 +233,44 @@ budget of 56 requests, and 48 used.
 3. **ADRs:** where a workspace has ADRs, each candidate adds an ADR-matching request.
    Re-measure request counts there before relying on these figures.
 4. **First live sessions:** watch the `timing` lines. If detector time per type differs much
-   from 8–9 s, re-run the study (`npm run measure:live`, then `UPDATE_REPLAY=1 npx jest
-src/test/measurement`).
+   from 8–9 s, re-run the study with `npm run measure:live`, then
+   `UPDATE_REPLAY=1 npx jest src/test/measurement`.
+
+## Decision (2026-11-29)
+
+**Applied: `DEFAULT_COOLDOWN_MS` is lowered from 30 000 to 10 000 ms. `DEFAULT_QUIET_MS` stays
+at 3000 ms.** The card owner decided this after the review of PR #19, for three reasons:
+
+1. **Fresh results are the point of a background agent.** It analyses without being asked, so a
+   result that arrives long after the developer stopped typing is worth less.
+   - **Evidence:** on the recorded F5 session, a 10 s cooldown gave the current result
+     11.1–11.6 s after each pause. At 30 s, two of the three pauses waited 31.8–34.4 s.
+2. **Each request is cheap.** On `claude-sonnet-4-6` a request costs about $0.0067: an average
+   of 1 058 input and 235 output tokens over 104 live requests, at the $3 / $15 per million
+   token list price. That is about $0.05 per top-level type per analysis.
+   - **The trade-off:** the extra calls a 10 s cooldown makes compared with 30 s (12.5–23 % more
+     requests in the study) are a small amount in absolute terms.
+3. **AI-assisted coding changes how files are edited.** With an AI assistant writing code, a file
+   tends to change in long bursts while code is generated, followed by long waits while the
+   developer reads it or the assistant works elsewhere.
+   - **Why that favours 10 s:** what matters is how soon after a burst ends the analysis of its
+     final state arrives, and a shorter cooldown shortens exactly that wait. The long waits
+     between bursts mean the shorter cooldown adds few calls overall.
+   - **Not yet measured:** this reason rests on the team's experience of the workflow. Recording
+     the edit timings of a few AI-assisted sessions, and replaying them with the study, would
+     confirm it.
+
+**What it changes:**
+
+- **Code:** only the default in `src/background/scheduler/scheduler.ts`, verified by
+  `src/test/background/timingDefaults.test.ts` on the fake clock.
+- **Mock mode:** analyses sooner after a recent analysis. It makes no Claude calls, so nothing
+  becomes billable.
+- **Real mode:** still makes no Claude call until card 15. The conditions above still apply
+  before real background analysis is enabled.
+
+The decision is recorded as **Proposed (card 15A)** in `ARCHITECTURE.md` (scheduler rule 10)
+until the PR is approved.
 
 ## Uncertainty and data still needed
 

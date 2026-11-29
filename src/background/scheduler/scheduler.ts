@@ -20,11 +20,19 @@ import type {
   WaitSplit,
 } from '@/background/scheduler/timeline';
 
-/** Card 06's initial quiet period; tunable in code for Sprint 1. */
+/**
+ * Card 06's quiet period after a file's last change. Kept at 3 s on card 15A: the replay shows
+ * shorter values start calls mid-burst whose results are stale before they finish.
+ */
 export const DEFAULT_QUIET_MS = 3000;
 
-/** Card 07's initial cooldown after each detector completion; tunable in code for Sprint 1. */
-export const DEFAULT_COOLDOWN_MS = 30_000;
+/**
+ * Card 07's cooldown after each detector completion. Lowered from 30 s to 10 s on card 15A
+ * (proposed): fresher results for a background agent, cheap requests (about $0.0067 each), and
+ * AI-assisted editing that writes in long bursts and then waits. Evidence and reasons:
+ * `measurements/ba-15a-latency.md`, "Decision".
+ */
+export const DEFAULT_COOLDOWN_MS = 10_000;
 
 /** Card 11's limit on background detector calls running at once, across all files. */
 export const DEFAULT_MAX_CONCURRENT = 2;

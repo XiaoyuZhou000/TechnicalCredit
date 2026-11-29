@@ -203,8 +203,11 @@ Results go to `measurements/`:
   regenerated with `UPDATE_REPLAY=1 npx jest src/test/measurement/replay.test.ts`;
 - `ba-15a-latency.md`, the report and the timing recommendation.
 
-The 2026-11-28 sample measured 8.6–22.5 s per file (about 8 s per top-level type), and kept the
-3 s quiet period and the 30 s cooldown.
+The 2026-11-28 sample measured 8.6–22.5 s per file (about 8 s per top-level type). After
+review, the cooldown was lowered from 30 s to **10 s**, and the 3 s quiet period was kept. The
+reasons are in the report's "Decision" section: fresh background results, cheap requests (about
+$0.0067 each), and AI-assisted editing, which writes in long bursts and then waits. Real
+background analysis still needs card 15's usage limits before it is enabled.
 
 ## Testing
 
