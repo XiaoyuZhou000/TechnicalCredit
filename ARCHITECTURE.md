@@ -343,6 +343,16 @@ These are extras on the concrete class. The scheduler must still depend only on 
 
 **Agreed (card 04); rules 2, 3, 5 and 7 Proposed (card 16A), until its PR is approved.** Source: `src/background/cache/resultCache.ts`; tests in `src/test/background/resultCache.test.ts`, `boundedCache.test.ts` and `staleEviction.test.ts`.
 
+**Stale-result policy (BA-16)**: a result can settle after its file has moved on, and storing it must not cost the current content its entry (known issue 24). BA-16 offered two policies; the team selected the second, built on card 16A:
+
+- **Selected, a bounded multi-result cache**: up to 4 content hashes per workspace, file URI, detector id and version (rule 2), least recently used first by a persisted use counter. The file's current and pending content are protected, so a stale store evicts something else or is not retained.
+- **Rejected, skipping stale writes**: never caching a result whose content is no longer the open document's. It keeps the current entry, but discards the stale content's result, so every return to that content costs another analysis.
+- **Why**:
+  - **Cost**: a re-analysis costs 8 Claude requests per top-level type, at about $0.0067 each (about $0.05 per type), and 8.8 s for a 1-type file up to 22.5 s for a 3-type one before a current result appears (`measurements/ba-15a-latency.md`).
+  - **Reverts are common**: undo, reverting an AI-assisted edit, or switching branches returns a file to recent content, which is a hit under this policy within 4 distinct contents.
+  - **Storage stays bounded**: at most files × detector versions × 4 results of metadata, never source text. Card 14's activation prune keeps only the current versions' scopes (known issue 23).
+- **Limit**: cycling through more than 4 distinct contents of one file evicts the least recently used result, and returning to it is analysed again. This is the documented bound, not a regression.
+
 1. **Identity**: a lookup hits only if workspace id, file URI, detector id, detector version **and** content hash all match. The hash is `sha256Hex(content)`, the same value the detector receives as `contentHash`; line endings are not normalised.
 2. **Up to four results per file and version (card 16A, proposed)**: card 04 kept one entry per file and version, so a stale result stored after the file changed replaced the newer content's entry (known issue 24). Now:
    - **Storage**: the key is `technicalCredit.resultCache.v2:` + `JSON.stringify([workspaceId, fileUri, detectorId, detectorVersion])`, and the value holds 1 to `CACHE_CAPACITY` (4) entries with distinct content hashes.
