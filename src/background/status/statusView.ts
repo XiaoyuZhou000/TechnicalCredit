@@ -1,4 +1,5 @@
 import { formatIdentity } from '@/background/detector/versionTracker';
+import { GATE_REASON_TEXT } from '@/background/live/liveController';
 import type { FileStatus } from '@/background/scheduler/scheduler';
 import type { StatusSnapshot } from '@/background/status/backgroundStatus';
 
@@ -63,6 +64,9 @@ function waitingCell(
   if (file.waitingFor === 'slot') {
     return 'waiting for a free slot';
   }
+  if (file.waitingFor === 'live') {
+    return 'waiting for live analysis';
+  }
   // A passed deadline means the work now waits only for the running request to settle; showing
   // the old time would report a deadline that is no longer what it waits for (PR #12 review).
   if (file.active !== undefined && file.eligibleAt <= takenAt) {
@@ -110,6 +114,33 @@ function concurrencyLine(snapshot: StatusSnapshot): string {
   const { running, limit } = snapshot.concurrency;
   const of = limit === 0 ? 'no limit' : `${limit}`;
   return `<p>${escapeHtml(`Running: ${running} / ${of}`)}</p>
+`;
+}
+
+/** Card 15: whether live calls may be made, and if not, why; then the key state and usage. */
+function liveLine(
+  snapshot: StatusSnapshot,
+  time: (ms: number) => string,
+): string {
+  const live = snapshot.live;
+  if (live === undefined) {
+    return '';
+  }
+  const { gate } = live;
+  let state = 'Live analysis: on';
+  if (!gate.open && gate.reason !== undefined) {
+    state = `Live analysis: paused · ${GATE_REASON_TEXT[gate.reason]}`;
+    if (gate.reason === 'off') {
+      state = 'Live analysis: off';
+    } else if (gate.pausedUntil !== undefined) {
+      state += ` until ${time(gate.pausedUntil)}`;
+    } else if (gate.resetsAt !== undefined) {
+      state += ` until ${time(gate.resetsAt)}`;
+    }
+  }
+  const usage = `API key: ${live.credential} · Requests in the last 24 h: ${live.used} / ${live.limit}${live.reserved > 0 ? ` (${live.reserved} reserved)` : ''}`;
+  return `<p class="live">${escapeHtml(state)}</p>
+<p>${escapeHtml(usage)}</p>
 `;
 }
 
@@ -175,12 +206,13 @@ th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--vsco
 .uri { opacity: 0.7; font-size: 0.85em; }
 .empty { opacity: 0.8; }
 .change { font-weight: bold; }
+.live { font-weight: bold; }
 </style>
 </head>
 <body>
 <h1>Background status</h1>
 <p><span class="label">${escapeHtml(snapshot.label)}</span> ${escapeHtml(snapshot.detector)} · updated ${escapeHtml(time(snapshot.takenAt))}</p>
-${versionChangeLine(snapshot, time)}${concurrencyLine(snapshot)}<dl>
+${versionChangeLine(snapshot, time)}${liveLine(snapshot, time)}${concurrencyLine(snapshot)}<dl>
 ${counters.map(([name, value]) => `<dt>${escapeHtml(name)}</dt>\n<dd>${value}</dd>`).join('\n')}
 </dl>
 ${body}

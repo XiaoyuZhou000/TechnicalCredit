@@ -5,7 +5,6 @@ import { ResultCache, sha256Hex } from '@/background/cache/resultCache';
 import {
   BackgroundDetector,
   type DetectorMode,
-  type LiveCallGate,
 } from '@/background/detector/backgroundDetector';
 import {
   DEFAULT_MOCK_VERSION,
@@ -19,6 +18,12 @@ import {
   createLoggingSink,
   describeSinkError,
 } from '@/background/events/loggingSink';
+import {
+  GATE_REASON_TEXT,
+  LiveController,
+  modeAdmission,
+  type LiveGateReason,
+} from '@/background/live/liveController';
 import type { Clock } from '@/background/scheduler/clock';
 import {
   DEFAULT_COOLDOWN_MS,
@@ -47,14 +52,10 @@ const DETECTOR_SETTING = 'detector';
 const DEFAULT_MODE: DetectorMode = 'mock';
 
 /**
- * Card 14: live background calls wait for card 15's enablement, credential and usage limits.
- * Until then real mode is wired but inert: every real-mode call is skipped, and no Claude call
- * is made. Card 15 replaces this gate.
+ * Card 15: the engineer's per-workspace choice to allow paid background calls. Kept in the
+ * extension's own `workspaceState`, never in settings, so a repository can't switch it on.
  */
-const LIVE_CALLS: LiveCallGate = {
-  permitted: false,
-  reason: 'live background analysis waits for card 15',
-};
+const LIVE_ENABLED_KEY = 'technicalCredit.liveAnalysis.enabled';
 
 /** The mock's version from settings (card 11), or why the value can't be used. */
 function readMockVersion():
@@ -177,20 +178,48 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
     clock: realClock,
     fileNameOf: (fileUri) => vscode.Uri.parse(fileUri).fsPath,
   });
+  // Card 15: the live-call gate. Off until the engineer enables it for this workspace.
+  const live = new LiveController({
+    clock: realClock,
+    enabled: () =>
+      context.workspaceState.get<unknown>(LIVE_ENABLED_KEY) === true,
+    trusted: () => vscode.workspace.isTrusted,
+    credentialPresent: () => (process.env.ANTHROPIC_API_KEY ?? '') !== '',
+  });
   const detector = new BackgroundDetector({
     mock,
     real,
     mode: 'mode' in configuredMode ? configuredMode.mode : DEFAULT_MODE,
-    liveCalls: () => LIVE_CALLS,
+    liveCalls: () => {
+      const gate = live.gate();
+      return gate.open || gate.reason === undefined
+        ? { permitted: true }
+        : { permitted: false, reason: GATE_REASON_TEXT[gate.reason] };
+    },
   });
+  // Logs the gate whenever real mode is selected or the gate's state changes in real mode.
+  let loggedGate: LiveGateReason | 'open' | undefined;
   const logGate = (): void => {
-    if (detector.mode === 'real' && !LIVE_CALLS.permitted) {
-      log(
-        `${new Date(realClock.now()).toISOString()} real detector selected; no Claude call is made: ${LIVE_CALLS.reason}`,
-      );
+    if (detector.mode !== 'real') {
+      loggedGate = undefined;
+      return;
     }
+    const gate = live.gate();
+    const state = gate.reason ?? 'open';
+    if (state === loggedGate) {
+      return;
+    }
+    loggedGate = state;
+    log(
+      `${new Date(realClock.now()).toISOString()} ${
+        gate.reason === undefined
+          ? 'live analysis open'
+          : `live analysis waiting: ${GATE_REASON_TEXT[gate.reason]}`
+      }`,
+    );
   };
   logGate();
+  const liveLog = live.onChange(logGate);
   // Card 15A: one `timing` line per request or cache hit. Durations use the monotonic clock,
   // so a wall-clock jump can't distort them; the line keeps the channel's ISO prefix.
   const timeline = new RequestTimeline({
@@ -209,6 +238,7 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
     cooldownMs: DEFAULT_COOLDOWN_MS,
     maxConcurrent: DEFAULT_MAX_CONCURRENT,
     observer: timeline,
+    admission: modeAdmission({ detector, controller: live }),
   });
   // Compared before the startup scan, so the change is known when its count is logged. Only
   // the settings listener below can announce a change, and it exists only once the monitor does.
@@ -273,12 +303,49 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
       label: () => detector.label,
       tracker,
       limit: DEFAULT_MAX_CONCURRENT,
+      live: {
+        status: () => (detector.mode === 'real' ? live.status() : undefined),
+        onChange: (listener) => {
+          const fromLive = live.onChange(listener);
+          const fromMode = detector.onVersionChange(() => listener());
+          return () => {
+            fromLive();
+            fromMode();
+          };
+        },
+      },
     }),
     realClock,
   );
   const showStatus = vscode.commands.registerCommand(
     'technicalcredit.showBackgroundStatus',
     () => statusPanel.show(),
+  );
+  // Card 15: the only ways to switch paid background calls on or off for this workspace.
+  const enableLive = vscode.commands.registerCommand(
+    'technicalcredit.enableLiveAnalysis',
+    async () => {
+      await context.workspaceState.update(LIVE_ENABLED_KEY, true);
+      live.changed();
+      void vscode.window.showInformationMessage(
+        'Technical Credit: live background analysis is on for this workspace.',
+      );
+    },
+  );
+  const disableLive = vscode.commands.registerCommand(
+    'technicalcredit.disableLiveAnalysis',
+    async () => {
+      await context.workspaceState.update(LIVE_ENABLED_KEY, false);
+      live.changed();
+      // Stops spending at once: running analyses are cancelled, never cached.
+      scheduler.cancelRunning();
+      void vscode.window.showInformationMessage(
+        'Technical Credit: live background analysis is off for this workspace.',
+      );
+    },
+  );
+  const trustGranted = vscode.workspace.onDidGrantWorkspaceTrust(() =>
+    live.changed(),
   );
 
   // Stop the events first, then the page, and the channel last, so nothing logs to a closed
@@ -287,9 +354,14 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
     monitor,
     versionSetting,
     showStatus,
+    enableLive,
+    disableLive,
+    trustGranted,
     statusPanel,
     tracker,
     scheduler,
+    { dispose: liveLog },
+    live,
     { dispose: () => detector.dispose() },
     adrs,
     channel,

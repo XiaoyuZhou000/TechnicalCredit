@@ -13,6 +13,11 @@ import type {
   FileSnapshot,
   SnapshotSink,
 } from '@/background/events/fileEvents';
+import { BackgroundDetector } from '@/background/detector/backgroundDetector';
+import {
+  LiveController,
+  modeAdmission,
+} from '@/background/live/liveController';
 import { Scheduler, type Admission } from '@/background/scheduler/scheduler';
 import { createFakeTimers } from '@/test/background/fakeTimers';
 import { createMemoryCacheStore } from '@/test/background/memoryCacheStore';
@@ -49,9 +54,10 @@ interface Call {
 }
 
 class ScriptedDetector implements Detector {
-  readonly id = 'scripted';
   readonly version = '1';
   readonly calls: Call[] = [];
+
+  constructor(readonly id = 'scripted') {}
 
   analyse(input: DetectorInput, signal: AbortSignal): Promise<DetectorResult> {
     return new Promise((resolve) => {
@@ -297,5 +303,135 @@ describe('Scheduler.cancelRunning (card 15)', () => {
 
     scheduler.submit(snap('B', 'b'));
     expect(detector.calls).toHaveLength(2);
+  });
+});
+
+/** Card 15 US1 through the real pieces: controller, background detector and scheduler. */
+function liveSetup(
+  options: { enabled?: boolean; mode?: 'mock' | 'real' } = {},
+) {
+  const world = { enabled: options.enabled ?? false };
+  const timers = createFakeTimers();
+  const mock = new ScriptedDetector('mock');
+  const real = new ScriptedDetector('claude');
+  const controller = new LiveController({
+    clock: timers,
+    enabled: () => world.enabled,
+    trusted: () => true,
+    credentialPresent: () => true,
+  });
+  const detector = new BackgroundDetector({
+    mock,
+    real,
+    mode: options.mode ?? 'real',
+    liveCalls: () => {
+      const gate = controller.gate();
+      return gate.open
+        ? { permitted: true }
+        : { permitted: false, reason: gate.reason ?? 'closed' };
+    },
+  });
+  const lines: string[] = [];
+  const cache = new ResultCache({
+    store: createMemoryCacheStore(),
+    now: () => 0,
+  });
+  const scheduler = new Scheduler({
+    inner: { submit: () => {}, closed: () => {} },
+    detector,
+    cache,
+    hash: sha256Hex,
+    log: (line) => lines.push(line),
+    clock: timers,
+    quietMs: 0,
+    cooldownMs: 0,
+    maxConcurrent: 2,
+    admission: modeAdmission({ detector, controller }),
+  });
+  /** What the composition root's commands do. */
+  const enable = (): void => {
+    world.enabled = true;
+    controller.changed();
+  };
+  const disable = (): void => {
+    world.enabled = false;
+    controller.changed();
+    scheduler.cancelRunning();
+  };
+  return {
+    world,
+    controller,
+    detector,
+    mock,
+    real,
+    scheduler,
+    cache,
+    lines,
+    enable,
+    disable,
+  };
+}
+
+const twenty = (): FileSnapshot[] =>
+  Array.from({ length: 20 }, (_, i) => snap(`F${i}`, `f${i}`));
+
+describe('US1: live analysis is off until enabled (card 15)', () => {
+  it('makes no real call for 20 open files while off (SC-001)', () => {
+    const { scheduler, real, lines } = liveSetup();
+    twenty().forEach((s) => scheduler.submit(s));
+
+    expect(real.calls).toHaveLength(0);
+    expect(scheduler.pendingCount()).toBe(20);
+    expect(
+      lines.filter((l) => l.includes('waiting for live (live analysis off)')),
+    ).toHaveLength(20);
+  });
+
+  it('drains the waiting files under the normal rules once enabled, 2 at a time', () => {
+    const { scheduler, real, enable } = liveSetup();
+    const files = twenty();
+    files.forEach((s) => scheduler.submit(s));
+
+    enable();
+
+    expect(real.analysed()).toEqual([files[0].content, files[1].content]);
+    expect(scheduler.running()).toBe(2);
+  });
+
+  it('cancels a running analysis on disable and caches nothing', async () => {
+    const { scheduler, real, cache, enable, disable } = liveSetup();
+    enable();
+    const a = snap('A', 'a');
+    scheduler.submit(a);
+    expect(real.calls).toHaveLength(1);
+
+    disable();
+    await settle();
+
+    expect(real.calls[0].signal.aborted).toBe(true);
+    expect(
+      cache.lookup({
+        ...identityOf(a),
+        detectorId: 'technicalcredit',
+        detectorVersion: 'claude:1',
+      }).hit,
+    ).toBe(false);
+    const b = snap('B', 'b');
+    scheduler.submit(b);
+    expect(real.calls).toHaveLength(1);
+    expect(scheduler.fileState(W, b.fileUri)?.waitingFor).toBe('live');
+  });
+
+  it('never holds mock-mode work, and drains held work on a switch to mock', () => {
+    const mockMode = liveSetup({ mode: 'mock' });
+    mockMode.scheduler.submit(snap('A', 'a'));
+    expect(mockMode.mock.calls).toHaveLength(1);
+
+    const realMode = liveSetup();
+    realMode.scheduler.submit(snap('B', 'b'));
+    expect(realMode.mock.calls).toHaveLength(0);
+    realMode.detector.setMode('mock');
+    // The switch is a version change; the held work drains as mock work.
+    expect(realMode.mock.calls).toHaveLength(1);
   });
 });

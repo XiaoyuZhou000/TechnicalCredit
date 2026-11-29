@@ -11,7 +11,8 @@ import {
 } from '@/background/detector/detector';
 import type { VersionChange } from '@/background/detector/versionTracker';
 import type { FileSnapshot } from '@/background/events/fileEvents';
-import { Scheduler } from '@/background/scheduler/scheduler';
+import type { LiveStatus } from '@/background/live/liveController';
+import { Scheduler, type Admission } from '@/background/scheduler/scheduler';
 import { BackgroundStatus } from '@/background/status/backgroundStatus';
 import { StatusFeed } from '@/background/status/statusFeed';
 import { renderStatusHtml } from '@/background/status/statusView';
@@ -919,5 +920,112 @@ describe('detector version change and call limit on the status page (card 11 US5
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;x&lt;/script&gt;');
     expect(html).toContain('1 file scheduled');
+  });
+});
+
+describe('live analysis on the status page (card 15)', () => {
+  const time = (ms: number): string => `t+${ms}`;
+
+  function liveStatus(
+    live: LiveStatus | undefined,
+    admission?: Admission,
+  ): { status: BackgroundStatus; scheduler: Scheduler } {
+    const clock = createFakeTimers();
+    const detector = new ScriptedDetector();
+    const cache = new ResultCache({
+      store: createMemoryCacheStore(),
+      now: () => clock.now(),
+    });
+    const scheduler = new Scheduler({
+      inner: { submit: () => undefined, closed: () => undefined },
+      detector,
+      cache,
+      hash: sha256Hex,
+      log: () => undefined,
+      clock,
+      quietMs: 0,
+      cooldownMs: 0,
+      ...(admission !== undefined && { admission }),
+    });
+    const status = new BackgroundStatus({
+      scheduler,
+      cache,
+      clock,
+      detector,
+      label: () => 'Claude detector',
+      tracker: STILL_TRACKER,
+      limit: 2,
+      live: { status: () => live, onChange: () => () => undefined },
+    });
+    return { status, scheduler };
+  }
+
+  const render = (status: BackgroundStatus): string =>
+    renderStatusHtml(status.snapshot(), { nonce: 'N', formatTime: time });
+
+  const base: LiveStatus = {
+    enabled: false,
+    gate: { open: false, reason: 'off' },
+    credential: 'present',
+    used: 0,
+    limit: 400,
+    reserved: 0,
+  };
+
+  it('shows no live section while the mock is in use', () => {
+    const { status } = liveStatus(undefined);
+    expect(status.snapshot().live).toBeUndefined();
+    expect(render(status)).not.toContain('Live analysis');
+  });
+
+  it('says live analysis is off, with the key state and usage', () => {
+    const html = render(liveStatus(base).status);
+    expect(html).toContain('Live analysis: off');
+    expect(html).toContain(
+      'API key: present · Requests in the last 24 h: 0 / 400',
+    );
+  });
+
+  it('names the reason and the time a pause or limit ends', () => {
+    expect(
+      render(
+        liveStatus({
+          ...base,
+          enabled: true,
+          gate: { open: false, reason: 'paused', pausedUntil: 30_000 },
+        }).status,
+      ),
+    ).toContain('Live analysis: paused · rate limited until t+30000');
+    expect(
+      render(
+        liveStatus({
+          ...base,
+          enabled: true,
+          used: 380,
+          reserved: 48,
+          gate: { open: false, reason: 'limit', resetsAt: 90_000 },
+        }).status,
+      ),
+    ).toContain('usage limit reached until t+90000');
+  });
+
+  it('refreshes at the end of a pause with no event', () => {
+    const { status } = liveStatus({
+      ...base,
+      enabled: true,
+      gate: { open: false, reason: 'paused', pausedUntil: 30_000 },
+    });
+    expect(status.snapshot().nextChangeAt).toBe(30_000);
+  });
+
+  it('shows a file held for the gate as waiting, never as analysed', () => {
+    const { status, scheduler } = liveStatus(base, {
+      refusal: () => 'live analysis off',
+      onChange: () => () => undefined,
+    });
+    scheduler.submit(snapshot(A_URI, 'class A {}'));
+    const html = render(status);
+    expect(html).toContain('waiting for live analysis');
+    expect(status.snapshot().session.analyses).toBe(0);
   });
 });

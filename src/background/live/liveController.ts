@@ -1,5 +1,6 @@
-import type { Admission } from '@/background/scheduler/scheduler';
+import type { BackgroundDetector } from '@/background/detector/backgroundDetector';
 import type { Clock } from '@/background/scheduler/clock';
+import type { Admission } from '@/background/scheduler/scheduler';
 
 /** Why live calls are not allowed now, in the order they are checked (data-model.md). */
 export type LiveGateReason =
@@ -159,4 +160,28 @@ export class LiveController implements Admission {
       }
     }
   }
+}
+
+/**
+ * The scheduler's admission for the background detector: mock-mode calls cost nothing and are
+ * always admitted; real-mode calls ask the live controller. A mode switch is announced as a
+ * version change, so it also wakes the scheduler to drain work held for the gate.
+ */
+export function modeAdmission(options: {
+  readonly detector: Pick<BackgroundDetector, 'mode' | 'onVersionChange'>;
+  readonly controller: Pick<LiveController, 'refusal' | 'onChange'>;
+}): Admission {
+  const { detector, controller } = options;
+  return {
+    refusal: () =>
+      detector.mode === 'mock' ? undefined : controller.refusal(),
+    onChange: (listener) => {
+      const fromController = controller.onChange(listener);
+      const fromDetector = detector.onVersionChange(() => listener());
+      return () => {
+        fromController();
+        fromDetector();
+      };
+    },
+  };
 }
