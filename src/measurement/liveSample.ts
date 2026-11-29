@@ -9,7 +9,12 @@ import type { Clock } from '@/background/scheduler/clock';
 import { Scheduler } from '@/background/scheduler/scheduler';
 import { RequestTimeline } from '@/background/scheduler/timeline';
 import { enumerateConstructs } from '@/context/enumerateConstructs';
-import type { ClaudeClient } from '@/detection/detectTechnicalCredit';
+import {
+  createBudgetClient,
+  type UsageClient,
+} from '@/measurement/budgetClient';
+
+export type { TokenUsage, UsageClient } from '@/measurement/budgetClient';
 
 /**
  * Card 15A: the most a live sample may ever spend, whatever the runner asks for. The budget
@@ -19,19 +24,6 @@ export const MAX_LIVE_BUDGET = { analyses: 4, requests: 56 } as const;
 
 /** One heuristic request per category, and no ADR matching: no ADRs are passed. */
 export const REQUESTS_PER_CONSTRUCT = 8;
-
-export interface TokenUsage {
-  readonly inputTokens: number;
-  readonly outputTokens: number;
-}
-
-/** `callClaude`'s shape, with its optional usage callback required. */
-export type UsageClient = (
-  systemPrompt: string,
-  userMessage: string,
-  signal: AbortSignal,
-  onUsage: (usage: TokenUsage) => void,
-) => Promise<unknown>;
 
 export interface LiveFixture {
   readonly name: string;
@@ -115,28 +107,7 @@ export interface LiveSampleResult {
   readonly stoppedBy?: StopReason;
 }
 
-class BudgetError extends Error {
-  constructor() {
-    super('live sample budget exhausted: request refused');
-  }
-}
-
-class RateLimitedError extends Error {
-  constructor() {
-    super('live sample stopped after a rate limit: request refused');
-  }
-}
-
-function isRateLimit(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'status' in error &&
-    error.status === 429
-  );
-}
-
-function memoryStore(): CacheStore {
+export function memoryStore(): CacheStore {
   const values = new Map<string, unknown>();
   return {
     get: (key) => values.get(key),
@@ -203,38 +174,10 @@ export async function runLiveSample(
     prepared.push({ fixture, constructs: enumeration.constructs.length });
   }
 
-  let sent = 0;
-  let refused = 0;
-  let rateLimited = false;
-  let runRequests = 0;
-  let runInput = 0;
-  let runOutput = 0;
-  let runUsageSeen = false;
-
-  const client: ClaudeClient = (systemPrompt, userMessage, signal) => {
-    if (rateLimited) {
-      refused++;
-      return Promise.reject(new RateLimitedError());
-    }
-    if (sent >= config.budget.requests) {
-      refused++;
-      return Promise.reject(new BudgetError());
-    }
-    sent++;
-    runRequests++;
-    return config
-      .client(systemPrompt, userMessage, signal, (usage) => {
-        runUsageSeen = true;
-        runInput += usage.inputTokens;
-        runOutput += usage.outputTokens;
-      })
-      .catch((error: unknown) => {
-        if (isRateLimit(error)) {
-          rateLimited = true;
-        }
-        throw error;
-      });
-  };
+  const { client, state } = createBudgetClient(
+    config.client,
+    config.budget.requests,
+  );
 
   const timeline = new RequestTimeline({ now: config.monotonic, log });
   let settledRun: ((result: DetectorResult) => void) | undefined;
@@ -267,17 +210,14 @@ export async function runLiveSample(
       const expectedRequests = constructs * perConstruct;
       if (
         runs.length + 1 > config.budget.analyses ||
-        sent + expectedRequests > config.budget.requests
+        state.sent + expectedRequests > config.budget.requests
       ) {
         stoppedBy = 'budget';
         break;
       }
       const runId = `${config.runId}-${index + 1}`;
       const content = `${fixture.content}\n// card 15A live sample run ${runId}\n`;
-      runRequests = 0;
-      runInput = 0;
-      runOutput = 0;
-      runUsageSeen = false;
+      const before = { ...state };
 
       const settled = new Promise<DetectorResult>((resolve) => {
         settledRun = resolve;
@@ -298,6 +238,10 @@ export async function runLiveSample(
       const result = await settled;
       settledRun = undefined;
 
+      const runRequests = state.sent - before.sent;
+      const runInput = state.inputTokens - before.inputTokens;
+      const runOutput = state.outputTokens - before.outputTokens;
+      const runUsageSeen = state.usageReports > before.usageReports;
       const timing = timeline.records().at(-1);
       const outcome = outcomeOf(result);
       const cost =
@@ -328,11 +272,11 @@ export async function runLiveSample(
         `live run ${runId} ${fixture.name} ${outcome} requests=${runRequests}/${expectedRequests} detector=${Math.round(timing?.detectorMs ?? 0)}ms`,
       );
 
-      if (rateLimited) {
+      if (state.rateLimited) {
         stoppedBy = 'rate-limit';
         break;
       }
-      if (refused > 0) {
+      if (state.refused > 0) {
         stoppedBy = 'budget';
         break;
       }
@@ -353,7 +297,7 @@ export async function runLiveSample(
   return {
     environment: config.environment,
     budget: config.budget,
-    used: { analyses: runs.length, requests: sent },
+    used: { analyses: runs.length, requests: state.sent },
     runs,
     ...(stoppedBy !== undefined && { stoppedBy }),
   };
