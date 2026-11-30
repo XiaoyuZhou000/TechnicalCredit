@@ -6,6 +6,8 @@ export interface PendingItem {
   readonly uri: string;
   readonly start: number;
   readonly end: number;
+  /** The text inserted for it, line by line, so it can be found again and checked before deleting. */
+  readonly lines?: readonly string[];
 }
 
 export interface LineRange {
@@ -13,11 +15,31 @@ export interface LineRange {
   readonly end: number;
 }
 
+/** A range to track, with the text expected on its lines. */
+export interface PreviewRange extends LineRange {
+  readonly lines?: readonly string[];
+}
+
+/** What `reconcile` found: whether any item moved or was lost, and the ones lost. */
+export interface Reconciliation {
+  readonly changed: boolean;
+  readonly invalidated: readonly PendingItem[];
+}
+
+export type PendingOutcome =
+  | 'accepted'
+  | 'dismissed'
+  | 'replaced'
+  | 'invalidated';
+
 export interface PendingResolution {
   readonly id: string;
   readonly uri: string;
-  /** `replaced`: a new preview in the same file took its place; the engineer didn't decide. */
-  readonly outcome: 'accepted' | 'dismissed' | 'replaced';
+  /**
+   * `replaced`: a new preview in the same file took its place. `invalidated`: its text was
+   * undone or edited away, or its document closed. In neither case did the engineer decide.
+   */
+  readonly outcome: PendingOutcome;
 }
 
 /** A file's number of pending previews changed; 0 means none are left. */
@@ -41,12 +63,13 @@ export class PendingPreviews {
 
   constructor(private readonly newId: () => string = randomUUID) {}
 
-  add(uri: string, ranges: readonly LineRange[]): readonly string[] {
+  add(uri: string, ranges: readonly PreviewRange[]): readonly string[] {
     const added = ranges.map((range) => ({
       id: this.newId(),
       uri,
       start: range.start,
       end: range.end,
+      ...(range.lines !== undefined && { lines: range.lines }),
     }));
     this.items.push(...added);
     this.pendingChanged(uri);
@@ -88,7 +111,7 @@ export class PendingPreviews {
   /** Removes every item of one file; the caller deletes their lines. */
   dismissFile(
     uri: string,
-    outcome: 'dismissed' | 'replaced' = 'dismissed',
+    outcome: 'dismissed' | 'replaced' | 'invalidated' = 'dismissed',
   ): readonly PendingItem[] {
     const removed = this.items.filter((i) => i.uri === uri);
     if (removed.length === 0) {
@@ -100,6 +123,56 @@ export class PendingPreviews {
     }
     this.pendingChanged(uri);
     return removed;
+  }
+
+  /**
+   * Card 17 (PR #22 review): finds each of the file's items again in its current lines, at the
+   * matching text nearest its recorded start, so edits elsewhere move it and nothing else. An
+   * item whose text is gone (undone, or edited) is removed as `invalidated`, so a later Dismiss
+   * can never delete the engineer's own lines. Items recorded without text are kept as they are.
+   */
+  reconcile(uri: string, lines: readonly string[]): Reconciliation {
+    const mine = this.itemsFor(uri);
+    if (mine.length === 0) {
+      return { changed: false, invalidated: [] };
+    }
+    const claimed: LineRange[] = [];
+    const found = new Map<string, PendingItem>();
+    const invalidated: PendingItem[] = [];
+    for (const item of [...mine].sort((a, b) => a.start - b.start)) {
+      if (item.lines === undefined) {
+        found.set(item.id, item);
+        continue;
+      }
+      const at = nearestMatch(lines, item.lines, item.start, claimed);
+      if (at === undefined) {
+        invalidated.push(item);
+        continue;
+      }
+      const moved = { ...item, start: at, end: at + item.lines.length - 1 };
+      claimed.push(moved);
+      found.set(item.id, moved);
+    }
+    const changed =
+      invalidated.length > 0 ||
+      mine.some((item) => found.get(item.id)?.start !== item.start);
+    if (!changed) {
+      return { changed, invalidated };
+    }
+    this.items = this.items.flatMap((item) => {
+      if (item.uri !== uri) {
+        return [item];
+      }
+      const kept = found.get(item.id);
+      return kept === undefined ? [] : [kept];
+    });
+    for (const item of invalidated) {
+      this.resolved({ id: item.id, uri, outcome: 'invalidated' });
+    }
+    if (invalidated.length > 0) {
+      this.pendingChanged(uri);
+    }
+    return { changed, invalidated };
   }
 
   itemsFor(uri: string): readonly PendingItem[] {
@@ -159,4 +232,47 @@ export function lineAfterRemoving(
       item.end < insertLine ? line - (item.end - item.start + 1) : line,
     insertLine,
   );
+}
+
+/**
+ * Card 17 (PR #22 review): whether the item's recorded text is exactly on its lines, the check
+ * made right before its lines are deleted. An item recorded without text can't be checked.
+ */
+export function previewIntact(
+  lines: readonly string[],
+  item: PendingItem,
+): boolean {
+  return item.lines === undefined || matchesAt(lines, item.lines, item.start);
+}
+
+function matchesAt(
+  lines: readonly string[],
+  expected: readonly string[],
+  at: number,
+): boolean {
+  return (
+    at >= 0 &&
+    at + expected.length <= lines.length &&
+    expected.every((text, i) => lines[at + i] === text)
+  );
+}
+
+function nearestMatch(
+  lines: readonly string[],
+  expected: readonly string[],
+  from: number,
+  claimed: readonly LineRange[],
+): number | undefined {
+  let best: number | undefined;
+  for (let at = 0; at + expected.length <= lines.length; at++) {
+    const end = at + expected.length - 1;
+    if (
+      matchesAt(lines, expected, at) &&
+      !claimed.some((range) => at <= range.end && end >= range.start) &&
+      (best === undefined || Math.abs(at - from) < Math.abs(best - from))
+    ) {
+      best = at;
+    }
+  }
+  return best;
 }

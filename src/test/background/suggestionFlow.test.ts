@@ -23,7 +23,7 @@ import {
   formatTCComment,
   MOCK_SUGGESTION_COMMENT,
 } from '@/comment/formatComment';
-import { PendingPreviews } from '@/comment/pendingPreviews';
+import { PendingPreviews, previewIntact } from '@/comment/pendingPreviews';
 import {
   createFakeTimers,
   type FakeTimers,
@@ -89,6 +89,7 @@ interface Call {
 class ScriptedDetector implements Detector {
   readonly id = 'technicalcredit';
   version = 'claude:fp-1';
+  skipsUnparsable = true;
   readonly calls: Call[] = [];
   private readonly listeners = new Set<(v: string) => void>();
 
@@ -107,8 +108,9 @@ class ScriptedDetector implements Detector {
 
   answer(index: number): void {
     const { input } = this.calls[index];
-    // As the real detector does: the TC annotation's form isn't valid Java (known issue 37).
-    if (input.content.includes('@TechnicalCredit({')) {
+    // As the real detector does: the TC annotation's form isn't valid Java (known issue 37). The
+    // mock detector doesn't parse, so it finds types in an annotated file too.
+    if (this.skipsUnparsable && input.content.includes('@TechnicalCredit({')) {
       this.calls[index].resolve({
         ok: false,
         failure: { kind: 'skipped', reason: 'syntax-errors' },
@@ -351,9 +353,9 @@ async function flush(): Promise<void> {
  * The labeling UI without VS Code: the document, the real pending-preview model, and the same
  * wiring the composition root does (holds, hidden hints, handled findings). Edits arrive as the
  * editor reports them: the preview's insert before its ids exist; Dismiss's delete just after the
- * preview is resolved.
+ * preview is resolved. As in `PendingAnnotation`, every edit re-finds the previews by their text.
  */
-async function labeling() {
+async function labeling(options: { readonly mock?: boolean } = {}) {
   const timers = createFakeTimers();
   const QUIET = 1_000;
   const run = setup(createMemoryCacheStore(), {
@@ -361,6 +363,7 @@ async function labeling() {
     quietMs: QUIET,
     typeKeys: typeKeysFor,
   });
+  run.detector.skipsUnparsable = options.mock !== true;
   let content = SOURCE;
   let version = 1;
   const report = () =>
@@ -369,10 +372,12 @@ async function labeling() {
       trigger: 'edit',
       observedAt: timers.now(),
     });
+  let reconcile = () => {};
   const edit = (next: string) => {
     content = next;
     version += 1;
     report();
+    reconcile();
   };
 
   report();
@@ -402,6 +407,9 @@ async function labeling() {
     run.store.setPendingPreviews(uri, count);
   });
   previews.onResolved(({ id, outcome }) => presenter.resolved(id, outcome));
+  reconcile = () => {
+    previews.reconcile(A_URI, content.split('\n'));
+  };
 
   const sink = {
     previewAll: (texts: string[], line: number) => {
@@ -412,17 +420,21 @@ async function labeling() {
       );
       let start = line;
       const ranges = texts.map((t) => {
-        const count = t.split('\n').length;
-        const range = { start, end: start + count - 1 };
-        start += count;
+        const lines = t.split('\n');
+        const range = { start, end: start + lines.length - 1, lines };
+        start += lines.length;
         return range;
       });
       return Promise.resolve(previews.add(A_URI, ranges));
     },
   };
   const dismiss = (id: string) => {
+    reconcile();
     const dismissed = previews.dismiss(id);
-    if (dismissed !== undefined) {
+    if (
+      dismissed !== undefined &&
+      previewIntact(content.split('\n'), dismissed.item)
+    ) {
       const lines = content.split('\n');
       lines.splice(
         dismissed.deleteLines.start,
@@ -512,6 +524,73 @@ describe('labeling a suggestion without a feedback loop (card 17)', () => {
     run.edit(run.content().replace('void b() {}', 'void b() { int y; }'));
     run.timers.advance(run.QUIET);
     run.detector.answer(2);
+    await flush();
+    expect(run.visible().map((s) => s.line)).toEqual([2, 6]);
+  });
+});
+
+describe('labeling regressions from the PR #22 review (card 17)', () => {
+  beforeAll(() => {
+    initParser();
+  });
+
+  it('never offers an accepted finding again after reanalysis, even from a detector that reads the annotated file', async () => {
+    const run = await labeling({ mock: true });
+    await run.presenter.preview(target(SOURCE), 2, run.sink);
+    const [id] = run.previews.itemsFor(A_URI).map((item) => item.id);
+    run.previews.accept(id);
+    run.timers.advance(run.QUIET);
+    run.detector.answer(1);
+    await flush();
+
+    // A moved down below its annotation and is still found, but under the same type identity,
+    // so only B is offered.
+    const lines = run.content().split('\n');
+    const bLine = lines.indexOf('class B {');
+    expect(run.visible().map((s) => s.line)).toEqual([bLine]);
+    expect(run.detector.calls).toHaveLength(2);
+  });
+
+  it('releases the hold and offers the suggestion again when the preview is undone', async () => {
+    const run = await labeling();
+    await run.presenter.preview(target(SOURCE), 6, run.sink);
+    const [id] = run.previews.itemsFor(A_URI).map((item) => item.id);
+    expect(run.scheduler.fileState(W, A_URI)?.waitingFor).toBe('labeling');
+
+    // Undo restores the content from before the preview; the preview is invalidated, not handled.
+    run.edit(SOURCE);
+    expect(run.previews.itemsFor(A_URI)).toEqual([]);
+    expect(run.scheduler.fileState(W, A_URI)?.waitingFor).not.toBe('labeling');
+    run.timers.advance(run.QUIET);
+    await flush();
+    expect(run.detector.calls).toHaveLength(1);
+    expect(run.visible().map((s) => s.line)).toEqual([2, 6]);
+
+    // A stale Dismiss of the undone preview deletes nothing.
+    run.dismiss(id);
+    expect(run.content()).toBe(SOURCE);
+  });
+
+  it('after close without saving and reopen, a stale Dismiss leaves the real code alone', async () => {
+    const run = await labeling();
+    await run.presenter.preview(target(SOURCE), 6, run.sink);
+    const [id] = run.previews.itemsFor(A_URI).map((item) => item.id);
+
+    // Closing drops the file's previews, as `PendingAnnotation` does, and releases the hold.
+    run.previews.dismissFile(A_URI, 'invalidated');
+    run.scheduler.closed({
+      workspaceId: W,
+      fileUri: A_URI,
+      observedAt: run.timers.now(),
+    });
+    run.store.fileClosed(A_URI);
+    expect(run.scheduler.fileState(W, A_URI)?.waitingFor).not.toBe('labeling');
+
+    // Reopened from disk, without the preview.
+    run.edit(SOURCE);
+    run.dismiss(id);
+    expect(run.content()).toBe(SOURCE);
+    run.timers.advance(run.QUIET);
     await flush();
     expect(run.visible().map((s) => s.line)).toEqual([2, 6]);
   });

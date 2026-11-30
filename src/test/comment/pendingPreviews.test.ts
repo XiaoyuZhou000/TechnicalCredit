@@ -1,5 +1,6 @@
 import {
   lineAfterRemoving,
+  previewIntact,
   PendingPreviews,
   type PendingChange,
   type PendingResolution,
@@ -161,5 +162,102 @@ describe('PendingPreviews: per file (card 17 US4)', () => {
     expect(lineAfterRemoving(removed, 8)).toBe(5);
     expect(lineAfterRemoving(removed, 2)).toBe(2);
     expect(lineAfterRemoving([], 8)).toBe(8);
+  });
+});
+
+describe('PendingPreviews: keeping previews true to the document (PR #22 review)', () => {
+  const PREVIEW = ['// TC preview', '// second line'];
+  /** A document of `before` code lines, the preview, then `after` code lines. */
+  const doc = (before: string[], after: string[] = ['class A {}']) => [
+    ...before,
+    ...PREVIEW,
+    ...after,
+  ];
+
+  function tracked() {
+    const run = setup();
+    const [id] = run.previews.add(A, [{ start: 1, end: 2, lines: PREVIEW }]);
+    return { ...run, id };
+  }
+
+  it('follows a preview when lines are inserted or removed above it', () => {
+    const { previews, id, resolved } = tracked();
+    expect(previews.reconcile(A, doc(['a', 'b', 'c'])).changed).toBe(true);
+    expect(previews.itemsFor(A)).toMatchObject([{ id, start: 3, end: 4 }]);
+
+    previews.reconcile(A, doc([]));
+    expect(previews.itemsFor(A)).toMatchObject([{ id, start: 0, end: 1 }]);
+    expect(resolved).toEqual([]);
+  });
+
+  it('reports no change when the preview is where it was', () => {
+    const { previews, changes } = tracked();
+    expect(previews.reconcile(A, doc(['a']))).toEqual({
+      changed: false,
+      invalidated: [],
+    });
+    expect(changes).toHaveLength(1);
+  });
+
+  it('invalidates a preview whose insertion was undone, and reports no pending previews', () => {
+    const { previews, id, resolved, changes } = tracked();
+    const undone = ['a', 'class A {}'];
+    const result = previews.reconcile(A, undone);
+
+    expect(result.invalidated.map((item) => item.id)).toEqual([id]);
+    expect(previews.itemsFor(A)).toEqual([]);
+    expect(resolved).toEqual([{ id, uri: A, outcome: 'invalidated' }]);
+    expect(changes.at(-1)).toEqual({ uri: A, count: 0 });
+    // A later Dismiss finds nothing, so it deletes nothing.
+    expect(previews.dismiss(id)).toBeUndefined();
+  });
+
+  it('invalidates a preview whose text was edited', () => {
+    const { previews, id } = tracked();
+    const edited = ['a', '// TC preview', '// my own note', 'class A {}'];
+    expect(previews.reconcile(A, edited).invalidated.map((i) => i.id)).toEqual([
+      id,
+    ]);
+  });
+
+  it('drops every preview of a closed document; after reopening, Dismiss deletes nothing', () => {
+    const { previews, id, resolved, changes } = tracked();
+    previews.dismissFile(A, 'invalidated');
+    expect(resolved).toEqual([{ id, uri: A, outcome: 'invalidated' }]);
+    expect(changes.at(-1)).toEqual({ uri: A, count: 0 });
+
+    // Reopened without the preview text: the old id and range mean nothing now.
+    expect(previews.dismiss(id)).toBeUndefined();
+    expect(previews.itemsFor(A)).toEqual([]);
+  });
+
+  it('checks the exact text before a delete', () => {
+    const item = { id: 'x', uri: A, start: 1, end: 2, lines: PREVIEW };
+    expect(previewIntact(doc(['a']), item)).toBe(true);
+    // After a close-without-saving and reopen, real code sits at the recorded range.
+    expect(previewIntact(['a', 'int x;', 'int y;', 'class A {}'], item)).toBe(
+      false,
+    );
+    expect(previewIntact(['a'], item)).toBe(false);
+  });
+
+  it('keeps two identical previews apart, each at its own nearest match', () => {
+    const { previews } = setup();
+    const [first, second] = previews.add(A, [
+      { start: 1, end: 2, lines: PREVIEW },
+      { start: 3, end: 4, lines: PREVIEW },
+    ]);
+    previews.reconcile(A, ['new', 'a', ...PREVIEW, ...PREVIEW, 'class A {}']);
+    expect(previews.itemsFor(A)).toMatchObject([
+      { id: first, start: 2 },
+      { id: second, start: 4 },
+    ]);
+  });
+
+  it("leaves other files' previews alone", () => {
+    const { previews } = tracked();
+    const [b] = previews.add(B, [{ start: 0, end: 1, lines: PREVIEW }]);
+    previews.reconcile(A, ['class A {}']);
+    expect(previews.itemsFor(B)).toMatchObject([{ id: b, start: 0 }]);
   });
 });

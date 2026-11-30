@@ -1,9 +1,11 @@
 import type { DetectorFinding } from '@/background/detector/detector';
 import type { SuggestionStore } from '@/background/suggestions/suggestionStore';
+import type { TypeIdentity } from '@/background/suggestions/typeKeys';
 import {
   formatTCComment,
   MOCK_SUGGESTION_COMMENT,
 } from '@/comment/formatComment';
+import type { PendingOutcome } from '@/comment/pendingPreviews';
 
 /** A hint's title; a mock one says plainly that it isn't real Technical Credit advice. */
 export function hintTitle(mock: boolean): string {
@@ -30,8 +32,8 @@ export interface PreviewedFinding {
   readonly fileUri: string;
   readonly line: number;
   readonly finding: DetectorFinding;
-  /** Its type's key when it was previewed; absent if none was known. */
-  readonly typeKey?: string;
+  /** Its type's identity when it was previewed; absent if none was known. */
+  readonly typeIdentity?: TypeIdentity;
 }
 
 export interface SuggestionPresenterOptions {
@@ -92,8 +94,8 @@ export class SuggestionPresenter {
           fileUri: target.fileUri,
           line,
           finding,
-          ...(suggestion.typeKey !== undefined && {
-            typeKey: suggestion.typeKey,
+          ...(suggestion.typeIdentity !== undefined && {
+            typeIdentity: suggestion.typeIdentity,
           }),
         });
       }
@@ -109,21 +111,21 @@ export class SuggestionPresenter {
   }
 
   /**
-   * A preview was resolved. An engineer's Accept or Dismiss marks its finding handled in the
-   * store; a preview replaced by a new one in the same file is just forgotten.
+   * A preview was resolved. Only the engineer's Accept or Dismiss marks its finding handled in
+   * the store; a preview replaced by a new one, or invalidated (undone, edited away, or closed
+   * with its document), is just forgotten.
    */
-  resolved(id: string, outcome: 'accepted' | 'dismissed' | 'replaced'): void {
+  resolved(id: string, outcome: PendingOutcome): void {
     const previewed = this.takeResolved(id);
     if (
-      previewed === undefined ||
-      previewed.typeKey === undefined ||
-      outcome === 'replaced'
+      previewed?.typeIdentity === undefined ||
+      (outcome !== 'accepted' && outcome !== 'dismissed')
     ) {
       return;
     }
     this.store.markHandled(
       previewed.fileUri,
-      previewed.typeKey,
+      previewed.typeIdentity,
       previewed.finding.result.category,
     );
   }

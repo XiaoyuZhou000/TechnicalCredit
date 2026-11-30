@@ -47,13 +47,13 @@ describe('typeKeysFor', () => {
     );
     const after = await typeKeysFor(commented, 'A.java');
     // B moved down two lines; its key is the same.
-    expect(after.get(10)).toBe(before.get(8));
-    expect(after.get(2)).toBe(before.get(2));
+    expect(after.get(10)).toEqual(before.get(8));
+    expect(after.get(2)).toEqual(before.get(2));
   });
 
-  it('falls back to line keys once a TC annotation is inserted, since its form is not valid Java', async () => {
-    // Known issue 37: `@TechnicalCredit({ … })` is not Java annotation syntax, so the file no
-    // longer parses; the real detector then skips it, and no new finding is delivered for it.
+  it("keeps a type's key when its TC annotation or mock marker is inserted above it (PR #22 review)", async () => {
+    // Known issue 37: the annotation's form isn't valid Java, so it is blanked before parsing;
+    // otherwise every key would fall back to a line key and Accept would lose its identity.
     const annotation = formatTCComment(
       {
         is_tc_candidate: true,
@@ -65,19 +65,54 @@ describe('typeKeysFor', () => {
       },
       '',
     );
-    const labelled = SOURCE.replace('class B {', `${annotation}\nclass B {`);
-    const keys = await typeKeysFor(labelled, 'A.java');
-    expect([...keys.values()].every((key) => key.startsWith('line:'))).toBe(
-      true,
+    const before = await typeKeysFor(SOURCE, 'A.java');
+    const inserted = annotation.split('\n').length + 1;
+    const labelled = SOURCE.replace(
+      'class B {',
+      `${MOCK_SUGGESTION_COMMENT}\n${annotation}\nclass B {`,
     );
+    const after = await typeKeysFor(labelled, 'A.java');
+    expect(after.get(8 + inserted)).toEqual(before.get(8));
+    expect(after.get(8 + inserted)?.key.startsWith('type:')).toBe(true);
+    expect(after.get(2)).toEqual(before.get(2));
+  });
+
+  it('ignores a labeling block inside a type, and blank or reindented lines', async () => {
+    const before = await typeKeysFor(SOURCE, 'A.java');
+    const annotation = formatTCComment(
+      {
+        is_tc_candidate: true,
+        category: 'abstraction',
+        benefit: 'b',
+        conditions: 'c',
+        signals: ['s'],
+        not_tc_reason: null,
+      },
+      '  ',
+    );
+    const nested = SOURCE.replace(
+      '  static class Inner {}',
+      `${annotation}\n\n    static class Inner {}`,
+    );
+    const after = await typeKeysFor(nested, 'A.java');
+    expect(after.get(2)?.key).toBe(before.get(2)?.key);
+  });
+
+  it('records the line key as the fallback of every type key', async () => {
+    const keys = await typeKeysFor(SOURCE, 'A.java');
+    const broken = await typeKeysFor(
+      SOURCE.replace('void a() {}', 'void a( {'),
+      'A.java',
+    );
+    expect(broken.get(8)?.key).toBe(keys.get(8)?.fallback);
   });
 
   it("changes a type's key when its code changes, and only that type's", async () => {
     const before = await typeKeysFor(SOURCE, 'A.java');
     const edited = SOURCE.replace('void b() {}', 'void b() { int x; }');
     const after = await typeKeysFor(edited, 'A.java');
-    expect(after.get(8)).not.toBe(before.get(8));
-    expect(after.get(2)).toBe(before.get(2));
+    expect(after.get(8)).not.toEqual(before.get(8));
+    expect(after.get(2)).toEqual(before.get(2));
   });
 
   it('falls back to the line text for a nested type, or when the file has syntax errors', async () => {
@@ -87,7 +122,7 @@ describe('typeKeysFor', () => {
     const broken = SOURCE.replace('void b() {}', 'void b( {');
     const fallback = await typeKeysFor(broken, 'A.java');
     expect(fallback.get(8)).toBeDefined();
-    expect(fallback.get(8)).toBe(
+    expect(fallback.get(8)).toEqual(
       (
         await typeKeysFor(
           broken.replace('void a() {}', 'void a() { int z; }'),

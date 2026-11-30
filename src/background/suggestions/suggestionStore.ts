@@ -1,11 +1,12 @@
 import type { DetectorFinding } from '@/background/detector/detector';
 import type { DeliveredResult } from '@/background/scheduler/scheduler';
+import type { TypeIdentity } from '@/background/suggestions/typeKeys';
 
-/** For each finding line, a key for that type's own code; see `typeKeys.ts`. */
+/** For each finding line, an identity for that type's own code; see `typeKeys.ts`. */
 export type TypeKeys = (
   content: string,
   fileName: string,
-) => Promise<ReadonlyMap<number, string>>;
+) => Promise<ReadonlyMap<number, TypeIdentity>>;
 
 /** What the editor knows about the open document when it asks. */
 export interface SuggestionQuery {
@@ -24,8 +25,8 @@ export interface Suggestion {
   readonly findings: readonly DetectorFinding[];
   /** From the mock detector: never to be presented as real Technical Credit advice. */
   readonly mock: boolean;
-  /** The key for this type's own code; a handled finding is remembered by it. */
-  readonly typeKey?: string;
+  /** The identity of this type's own code; a handled finding is remembered by it. */
+  readonly typeIdentity?: TypeIdentity;
   /** What it was computed for; a click checks it again. */
   readonly identity: {
     readonly contentHash: string;
@@ -37,7 +38,7 @@ interface StoredResult {
   readonly contentHash: string;
   readonly detectorVersion: string;
   readonly findings: readonly DetectorFinding[];
-  readonly typeKeys: ReadonlyMap<number, string>;
+  readonly typeKeys: ReadonlyMap<number, TypeIdentity>;
 }
 
 const noKeys: TypeKeys = () => Promise.resolve(new Map());
@@ -81,7 +82,7 @@ export class SuggestionStore {
     }
     const n = ++this.deliveries;
     this.latest.set(delivery.fileUri, n);
-    let keys: ReadonlyMap<number, string>;
+    let keys: ReadonlyMap<number, TypeIdentity>;
     try {
       keys = await this.typeKeys(delivery.content, delivery.fileUri);
     } catch {
@@ -110,11 +111,11 @@ export class SuggestionStore {
       if (finding.line < 0 || finding.line >= query.lineCount) {
         continue;
       }
-      const typeKey = stored.typeKeys.get(finding.line);
+      const identity = stored.typeKeys.get(finding.line);
       if (
-        typeKey !== undefined &&
+        identity !== undefined &&
         this.handled.has(
-          handledKey(query.fileUri, typeKey, finding.result.category),
+          handledKey(query.fileUri, identity.key, finding.result.category),
         )
       ) {
         continue;
@@ -126,13 +127,13 @@ export class SuggestionStore {
     return [...byLine.entries()]
       .sort(([a], [b]) => a - b)
       .map(([line, findings]) => {
-        const typeKey = stored.typeKeys.get(line);
+        const typeIdentity = stored.typeKeys.get(line);
         return Object.freeze({
           fileUri: query.fileUri,
           line,
           findings: Object.freeze(findings),
           mock: stored.detectorVersion.startsWith('mock:'),
-          ...(typeKey !== undefined && { typeKey }),
+          ...(typeIdentity !== undefined && { typeIdentity }),
           identity: Object.freeze({
             contentHash: stored.contentHash,
             detectorVersion: stored.detectorVersion,
@@ -143,10 +144,12 @@ export class SuggestionStore {
 
   /**
    * The engineer accepted or dismissed this finding: it isn't suggested again while its type's
-   * code is unchanged, for the rest of the session.
+   * code is unchanged, for the rest of the session. Its line key is recorded too, so a later
+   * syntax error, which leaves only line keys, doesn't bring it back.
    */
-  markHandled(fileUri: string, typeKey: string, category: string): void {
-    this.handled.add(handledKey(fileUri, typeKey, category));
+  markHandled(fileUri: string, identity: TypeIdentity, category: string): void {
+    this.handled.add(handledKey(fileUri, identity.key, category));
+    this.handled.add(handledKey(fileUri, identity.fallback, category));
     this.notify();
   }
 

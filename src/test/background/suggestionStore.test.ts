@@ -64,7 +64,12 @@ function query(overrides: Partial<SuggestionQuery> = {}): SuggestionQuery {
 /** Each finding line is its own type, keyed by the line. */
 const lineKeys: TypeKeys = (content) =>
   Promise.resolve(
-    new Map([...Array(40).keys()].map((l) => [l, `k${l}:${content.length}`])),
+    new Map(
+      [...Array(40).keys()].map((l) => {
+        const key = `k${l}:${content.length}`;
+        return [l, { key, fallback: key }];
+      }),
+    ),
   );
 
 describe('SuggestionStore: what is shown', () => {
@@ -198,24 +203,36 @@ describe('SuggestionStore: never for changed content (US-09)', () => {
 });
 
 describe('SuggestionStore: handled findings and pending previews (card 17 US5)', () => {
-  /** Keys the type at line 2 by a marker in the content, as if its code were that marker. */
+  /**
+   * Keys the type at line 2 by a marker, as if its code were that marker; `broken` gives only
+   * line keys, as when the file has a syntax error.
+   */
   const keyedBy =
-    (marker: string): TypeKeys =>
+    (marker: string, broken = false): TypeKeys =>
     () =>
       Promise.resolve(
         new Map([
-          [2, `type:${marker}`],
-          [9, 'type:other'],
+          [
+            2,
+            broken
+              ? { key: 'line:class A', fallback: 'line:class A' }
+              : { key: `type:${marker}`, fallback: 'line:class A' },
+          ],
+          [9, { key: 'type:other', fallback: 'line:class B' }],
         ]),
       );
+  const id = (marker: string) => ({
+    key: `type:${marker}`,
+    fallback: 'line:class A',
+  });
 
   it('hides a handled finding by type and category, across later deliveries', async () => {
     const store = new SuggestionStore({ typeKeys: keyedBy('same') });
     await store.deliver(delivery());
     const [first] = store.suggestionsFor(query());
-    expect(first.typeKey).toBe('type:same');
+    expect(first.typeIdentity).toEqual(id('same'));
 
-    store.markHandled(URI, 'type:same', 'modularity');
+    store.markHandled(URI, id('same'), 'modularity');
     await store.deliver(delivery({ contentHash: 'c'.repeat(64) }));
 
     const later = store.suggestionsFor(query({ contentHash: 'c'.repeat(64) }));
@@ -230,20 +247,29 @@ describe('SuggestionStore: handled findings and pending previews (card 17 US5)',
   it('drops a suggestion whose findings are all handled', async () => {
     const store = new SuggestionStore({ typeKeys: keyedBy('same') });
     await store.deliver(delivery());
-    store.markHandled(URI, 'type:same', 'modularity');
-    store.markHandled(URI, 'type:same', 'abstraction');
+    store.markHandled(URI, id('same'), 'modularity');
+    store.markHandled(URI, id('same'), 'abstraction');
     expect(store.suggestionsFor(query()).map((s) => s.line)).toEqual([9]);
   });
 
   it("brings a handled finding back once its type's code changes", async () => {
     const store = new SuggestionStore({ typeKeys: keyedBy('before') });
     await store.deliver(delivery());
-    store.markHandled(URI, 'type:before', 'modularity');
+    store.markHandled(URI, id('before'), 'modularity');
 
     const edited = new SuggestionStore({ typeKeys: keyedBy('after') });
-    edited.markHandled(URI, 'type:before', 'modularity');
+    edited.markHandled(URI, id('before'), 'modularity');
     await edited.deliver(delivery());
     expect(edited.suggestionsFor(query())[0].findings).toHaveLength(2);
+  });
+
+  it('keeps a handled finding hidden when a syntax error leaves only line keys (PR #22 review)', async () => {
+    const store = new SuggestionStore({ typeKeys: keyedBy('same', true) });
+    store.markHandled(URI, id('same'), 'modularity');
+    await store.deliver(delivery());
+    expect(
+      store.suggestionsFor(query())[0].findings.map((f) => f.result.category),
+    ).toEqual(['abstraction']);
   });
 
   it('hides every suggestion of a file while it has pending previews, and notifies', async () => {
