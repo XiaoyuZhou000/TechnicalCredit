@@ -1,0 +1,171 @@
+import type { DetectorFinding } from '@/background/detector/detector';
+import type { DeliveredResult } from '@/background/scheduler/scheduler';
+
+/** For each finding line, a key for that type's own code; see `typeKeys.ts`. */
+export type TypeKeys = (
+  content: string,
+  fileName: string,
+) => Promise<ReadonlyMap<number, string>>;
+
+/** What the editor knows about the open document when it asks. */
+export interface SuggestionQuery {
+  readonly fileUri: string;
+  /** SHA-256 of the document's current text. */
+  readonly contentHash: string;
+  /** The background detector's version now. */
+  readonly detectorVersion: string;
+  readonly lineCount: number;
+}
+
+/** One hint: one type in one file, standing for that type's findings. */
+export interface Suggestion {
+  readonly fileUri: string;
+  readonly line: number;
+  readonly findings: readonly DetectorFinding[];
+  /** From the mock detector: never to be presented as real Technical Credit advice. */
+  readonly mock: boolean;
+  /** What it was computed for; a click checks it again. */
+  readonly identity: {
+    readonly contentHash: string;
+    readonly detectorVersion: string;
+  };
+}
+
+interface StoredResult {
+  readonly contentHash: string;
+  readonly detectorVersion: string;
+  readonly findings: readonly DetectorFinding[];
+  readonly typeKeys: ReadonlyMap<number, string>;
+}
+
+const noKeys: TypeKeys = () => Promise.resolve(new Map());
+
+/**
+ * Card 17: the one delivery boundary between background results and the labeling UI (see
+ * ARCHITECTURE.md, "Background suggestions (card 17)"). Fresh results and cache hits arrive the
+ * same way and replace the file's previous result. Nothing is decided on arrival: every read
+ * checks that the result is for the document's current content and the active detector version,
+ * so a stale result, cached or fresh, is never returned (constitution III, IX). Vscode-free; it
+ * never edits anything.
+ */
+export class SuggestionStore {
+  private readonly typeKeys: TypeKeys;
+  private readonly results = new Map<string, StoredResult>();
+  /** The newest delivery per file, so a slower older one can't overwrite it. */
+  private readonly latest = new Map<string, number>();
+  private readonly listeners = new Set<() => void>();
+  private deliveries = 0;
+  private disposed = false;
+
+  constructor(options: { readonly typeKeys?: TypeKeys } = {}) {
+    this.typeKeys = options.typeKeys ?? noKeys;
+  }
+
+  async deliver(delivery: DeliveredResult): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    const n = ++this.deliveries;
+    this.latest.set(delivery.fileUri, n);
+    let keys: ReadonlyMap<number, string>;
+    try {
+      keys = await this.typeKeys(delivery.content, delivery.fileUri);
+    } catch {
+      keys = new Map();
+    }
+    if (this.disposed || this.latest.get(delivery.fileUri) !== n) {
+      return;
+    }
+    // The content itself isn't kept: only what reads need.
+    this.results.set(delivery.fileUri, {
+      contentHash: delivery.contentHash,
+      detectorVersion: delivery.detectorVersion,
+      findings: delivery.findings,
+      typeKeys: keys,
+    });
+    this.notify();
+  }
+
+  suggestionsFor(query: SuggestionQuery): readonly Suggestion[] {
+    const stored = this.current(query);
+    if (stored === undefined) {
+      return [];
+    }
+    const byLine = new Map<number, DetectorFinding[]>();
+    for (const finding of stored.findings) {
+      if (finding.line < 0 || finding.line >= query.lineCount) {
+        continue;
+      }
+      const group = byLine.get(finding.line) ?? [];
+      group.push(finding);
+      byLine.set(finding.line, group);
+    }
+    return [...byLine.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([line, findings]) =>
+        Object.freeze({
+          fileUri: query.fileUri,
+          line,
+          findings: Object.freeze(findings),
+          mock: stored.detectorVersion.startsWith('mock:'),
+          identity: Object.freeze({
+            contentHash: stored.contentHash,
+            detectorVersion: stored.detectorVersion,
+          }),
+        }),
+      );
+  }
+
+  /** The same check again, right before a click opens a preview. */
+  forPreview(
+    query: SuggestionQuery & { readonly line: number },
+  ): Suggestion | undefined {
+    return this.suggestionsFor(query).find((s) => s.line === query.line);
+  }
+
+  fileClosed(fileUri: string): void {
+    this.latest.delete(fileUri);
+    if (this.results.delete(fileUri)) {
+      this.notify();
+    }
+  }
+
+  onChange(listener: () => void): () => void {
+    if (this.disposed) {
+      return () => undefined;
+    }
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.listeners.clear();
+    this.results.clear();
+    this.latest.clear();
+  }
+
+  private current(query: SuggestionQuery): StoredResult | undefined {
+    const stored = this.results.get(query.fileUri);
+    if (
+      stored === undefined ||
+      stored.contentHash !== query.contentHash ||
+      stored.detectorVersion !== query.detectorVersion
+    ) {
+      return undefined;
+    }
+    return stored;
+  }
+
+  private notify(): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch {
+        // A listener's failure is its own; other listeners still hear the change.
+      }
+    }
+  }
+}
