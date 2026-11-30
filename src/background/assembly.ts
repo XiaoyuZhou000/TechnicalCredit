@@ -1,0 +1,219 @@
+import {
+  ResultCache,
+  sha256Hex,
+  type CacheStore,
+} from '@/background/cache/resultCache';
+import {
+  BackgroundDetector,
+  type DetectorMode,
+} from '@/background/detector/backgroundDetector';
+import { MockDetector } from '@/background/detector/mockDetector';
+import { RealDetector } from '@/background/detector/realDetector';
+import { createLoggingSink } from '@/background/events/loggingSink';
+import {
+  GATE_REASON_TEXT,
+  LiveController,
+  MAX_LIVE_TYPES,
+  modeAdmission,
+  RESERVE_PER_ANALYSIS,
+  type LiveGateReason,
+} from '@/background/live/liveController';
+import { QuotaLedger } from '@/background/live/quotaLedger';
+import type { QuotaStore } from '@/background/live/quotaStore';
+import type { Clock } from '@/background/scheduler/clock';
+import {
+  DEFAULT_COOLDOWN_MS,
+  DEFAULT_MAX_CONCURRENT,
+  DEFAULT_QUIET_MS,
+  Scheduler,
+} from '@/background/scheduler/scheduler';
+import { RequestTimeline } from '@/background/scheduler/timeline';
+import { SuggestionPresenter } from '@/background/suggestions/suggestionPresenter';
+import { SuggestionStore } from '@/background/suggestions/suggestionStore';
+import { typeKeysFor } from '@/background/suggestions/typeKeys';
+import type {
+  PendingChange,
+  PendingResolution,
+} from '@/comment/pendingPreviews';
+import type { AdrSummary } from '@/context/findAdrs';
+import type { ClaudeClient } from '@/detection/detectTechnicalCredit';
+
+/** Everything the Background Agent needs from outside: the extension binds real ones, tests fakes. */
+export interface BackgroundDeps {
+  readonly clock: Clock;
+  /** The timeline's monotonic clock (`performance.now` in the extension). */
+  readonly monotonicNow: () => number;
+  readonly log: (line: string) => void;
+  /** Where results persist: `globalState` in the extension. */
+  readonly cacheStore: CacheStore;
+  /** The usage record shared by every window (card 15). */
+  readonly quotaStore: QuotaStore;
+  readonly windowId: string;
+  /** The engineer's per-workspace choice to allow paid calls. */
+  readonly liveEnabled: () => boolean;
+  readonly trusted: () => boolean;
+  readonly credentialPresent: () => boolean;
+  /**
+   * The Claude client the real detector calls, already bound with the SDK's retries off and
+   * provider errors classified. The live controller wraps it here.
+   */
+  readonly client: ClaudeClient;
+  readonly adrsFor: () => readonly AdrSummary[];
+  readonly fileNameOf: (fileUri: string) => string;
+  readonly mode: DetectorMode;
+  readonly mockVersion: string;
+  /** The workspace a file URI belongs to, as the file-event monitor reports it. */
+  readonly workspaceIdOf: (fileUri: string) => string;
+}
+
+export interface BackgroundAssembly {
+  readonly cache: ResultCache;
+  readonly mock: MockDetector;
+  readonly live: LiveController;
+  readonly detector: BackgroundDetector;
+  readonly suggestions: SuggestionStore;
+  readonly scheduler: Scheduler;
+  readonly presenter: SuggestionPresenter;
+  /** Logs the live gate when real mode is selected or the gate changes; call after a mode switch. */
+  readonly logGate: () => void;
+  /** Stops logging gate changes. */
+  readonly stopGateLog: () => void;
+  /** Card 17: the labeling UI's events, wired into the scheduler's hold and the store. */
+  readonly labeling: {
+    pendingChanged(change: PendingChange): void;
+    resolved(resolution: PendingResolution): void;
+  };
+  /** Disposes what the assembly created, in the order the composition root disposes it. */
+  dispose(): void;
+}
+
+/**
+ * Card 18 (BA-18): the Background Agent's object graph, without `vscode`. The composition root
+ * (`backgroundAgent.ts`) binds the real clock, storage and Claude client and calls this; the
+ * end-to-end suite calls it with fakes, so both run the same wiring. See ARCHITECTURE.md,
+ * "Verification (card 18)".
+ */
+export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
+  const { clock, log } = deps;
+  const cache = new ResultCache({
+    store: deps.cacheStore,
+    now: () => clock.now(),
+  });
+  const mock = new MockDetector({ timers: clock, version: deps.mockVersion });
+  // Card 15: the live-call gate. Off until the engineer enables it for this workspace.
+  const live = new LiveController({
+    clock,
+    enabled: deps.liveEnabled,
+    trusted: deps.trusted,
+    credentialPresent: deps.credentialPresent,
+    ledger: new QuotaLedger({
+      store: deps.quotaStore,
+      windowId: deps.windowId,
+      clock,
+      reservePerAnalysis: RESERVE_PER_ANALYSIS,
+    }),
+  });
+  // Card 14: the same detection core as the manual command. Card 15: every billed request passes
+  // the controller, which counts it.
+  const real = new RealDetector({
+    client: live.wrap(deps.client),
+    adrsFor: deps.adrsFor,
+    clock,
+    fileNameOf: deps.fileNameOf,
+    maxTypes: MAX_LIVE_TYPES,
+  });
+  const detector = new BackgroundDetector({
+    mock,
+    real,
+    mode: deps.mode,
+    liveCalls: () => {
+      const gate = live.gate();
+      return gate.open || gate.reason === undefined
+        ? { permitted: true }
+        : { permitted: false, reason: GATE_REASON_TEXT[gate.reason] };
+    },
+    liveSession: () => live.begin(),
+  });
+  const stamp = (line: string): string =>
+    `${new Date(clock.now()).toISOString()} ${line}`;
+  let loggedGate: LiveGateReason | 'open' | undefined;
+  const logGate = (): void => {
+    if (detector.mode !== 'real') {
+      loggedGate = undefined;
+      return;
+    }
+    const gate = live.gate();
+    const state = gate.reason ?? 'open';
+    if (state === loggedGate) {
+      return;
+    }
+    loggedGate = state;
+    log(
+      stamp(
+        gate.reason === undefined
+          ? 'live analysis open'
+          : `live analysis waiting: ${GATE_REASON_TEXT[gate.reason]}`,
+      ),
+    );
+  };
+  logGate();
+  const stopGateLog = live.onChange(logGate);
+  // Card 15A: one `timing` line per request or cache hit, on the monotonic clock.
+  const timeline = new RequestTimeline({
+    now: deps.monotonicNow,
+    log: (line) => log(stamp(line)),
+  });
+  // Card 17: the one boundary through which fresh results and cache hits reach the labeling UI.
+  const suggestions = new SuggestionStore({ typeKeys: typeKeysFor });
+  const scheduler = new Scheduler({
+    inner: createLoggingSink(log),
+    detector,
+    cache,
+    hash: sha256Hex,
+    log,
+    clock,
+    quietMs: DEFAULT_QUIET_MS,
+    cooldownMs: DEFAULT_COOLDOWN_MS,
+    maxConcurrent: DEFAULT_MAX_CONCURRENT,
+    observer: timeline,
+    admission: modeAdmission({ detector, controller: live }),
+    onDelivery: (delivery) => void suggestions.deliver(delivery),
+  });
+  const presenter = new SuggestionPresenter({
+    store: suggestions,
+    detectorVersion: () => detector.version,
+    hash: sha256Hex,
+  });
+  return {
+    cache,
+    mock,
+    live,
+    detector,
+    suggestions,
+    scheduler,
+    presenter,
+    logGate,
+    stopGateLog,
+    labeling: {
+      // Card 17: while a file has pending previews, their inserted text is not the engineer's
+      // code: its analysis waits and its hints hide, and it is analysed once after the last.
+      pendingChanged: ({ uri, count }) => {
+        const workspaceId = deps.workspaceIdOf(uri);
+        if (count > 0) {
+          scheduler.holdForLabeling(workspaceId, uri);
+        } else {
+          scheduler.releaseFromLabeling(workspaceId, uri);
+        }
+        suggestions.setPendingPreviews(uri, count);
+      },
+      resolved: ({ id, outcome }) => presenter.resolved(id, outcome),
+    },
+    dispose: () => {
+      suggestions.dispose();
+      scheduler.dispose();
+      stopGateLog();
+      live.dispose();
+      detector.dispose();
+    },
+  };
+}

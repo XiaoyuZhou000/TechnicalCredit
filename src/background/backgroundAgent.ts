@@ -2,47 +2,22 @@ import * as path from 'path';
 import { performance } from 'perf_hooks';
 import * as vscode from 'vscode';
 
-import { ResultCache, sha256Hex } from '@/background/cache/resultCache';
-import {
-  BackgroundDetector,
-  type DetectorMode,
-} from '@/background/detector/backgroundDetector';
+import { assembleBackground } from '@/background/assembly';
+import { sha256Hex } from '@/background/cache/resultCache';
+import type { DetectorMode } from '@/background/detector/backgroundDetector';
 import {
   DEFAULT_MOCK_VERSION,
-  MockDetector,
   versionProblem,
 } from '@/background/detector/mockDetector';
-import { RealDetector } from '@/background/detector/realDetector';
 import { DetectorVersionTracker } from '@/background/detector/versionTracker';
 import { startFileEventMonitor } from '@/background/events/fileEventMonitor';
 import { NO_WORKSPACE_ID } from '@/background/events/fileEvents';
-import {
-  createLoggingSink,
-  describeSinkError,
-} from '@/background/events/loggingSink';
-import {
-  GATE_REASON_TEXT,
-  LiveController,
-  MAX_LIVE_TYPES,
-  modeAdmission,
-  RESERVE_PER_ANALYSIS,
-  type LiveGateReason,
-} from '@/background/live/liveController';
+import { describeSinkError } from '@/background/events/loggingSink';
 import { FileQuotaStore } from '@/background/live/fileQuotaStore';
-import { QuotaLedger } from '@/background/live/quotaLedger';
 import type { Clock } from '@/background/scheduler/clock';
-import {
-  DEFAULT_COOLDOWN_MS,
-  DEFAULT_MAX_CONCURRENT,
-  DEFAULT_QUIET_MS,
-  Scheduler,
-} from '@/background/scheduler/scheduler';
-import { RequestTimeline } from '@/background/scheduler/timeline';
+import { DEFAULT_MAX_CONCURRENT } from '@/background/scheduler/scheduler';
 import { BackgroundStatus } from '@/background/status/backgroundStatus';
 import { BackgroundStatusPanel } from '@/background/status/statusPanel';
-import { SuggestionPresenter } from '@/background/suggestions/suggestionPresenter';
-import { SuggestionStore } from '@/background/suggestions/suggestionStore';
-import { typeKeysFor } from '@/background/suggestions/typeKeys';
 import type { PendingAnnotation } from '@/comment/pendingAnnotation';
 import {
   registerPreviewSuggestionCommand,
@@ -172,11 +147,6 @@ export function startBackgroundAgent(
     'Technical Credit (Background)',
   );
   const log = (line: string): void => channel.appendLine(line);
-  // `globalState` persists across restarts; no `setKeysForSync`, so results stay on this machine.
-  const cache = new ResultCache({
-    store: context.globalState,
-    now: () => realClock.now(),
-  });
   const configured = readMockVersion();
   if ('reason' in configured) {
     settingIgnored(
@@ -185,11 +155,6 @@ export function startBackgroundAgent(
       `${configured.reason}; using ${DEFAULT_MOCK_VERSION}`,
     );
   }
-  const mock = new MockDetector({
-    timers: realClock,
-    version:
-      'version' in configured ? configured.version : DEFAULT_MOCK_VERSION,
-  });
   const configuredMode = readDetectorMode();
   if ('reason' in configuredMode) {
     settingIgnored(
@@ -198,106 +163,56 @@ export function startBackgroundAgent(
       `${configuredMode.reason}; using ${DEFAULT_MODE}`,
     );
   }
-  // Card 15: the live-call gate. Off until the engineer enables it for this workspace.
-  const live = new LiveController({
+  const adrs = createAdrReader();
+  // Card 18: the object graph is vscode-free and shared with the end-to-end suite; only the real
+  // bindings are made here.
+  const {
+    cache,
+    mock,
+    live,
+    detector,
+    suggestions,
+    scheduler,
+    presenter,
+    logGate,
+    stopGateLog,
+    labeling,
+  } = assembleBackground({
     clock: realClock,
-    enabled: () =>
+    monotonicNow: () => performance.now(),
+    log,
+    // `globalState` persists across restarts; no `setKeysForSync`, so results stay on this machine.
+    cacheStore: context.globalState,
+    // One locked file in the extension's global storage, which every window of this user on this
+    // machine shares, so admission is atomic across windows and survives restarts.
+    quotaStore: new FileQuotaStore({
+      file: path.join(context.globalStorageUri.fsPath, 'live-quota.json'),
+      clock: realClock,
+    }),
+    windowId: vscode.env.sessionId,
+    liveEnabled: () =>
       context.workspaceState.get<unknown>(LIVE_ENABLED_KEY) === true,
     trusted: () => vscode.workspace.isTrusted,
     credentialPresent,
-    // One locked file in the extension's global storage, which every window of this user on
-    // this machine shares, so admission is atomic across windows and survives restarts.
-    ledger: new QuotaLedger({
-      store: new FileQuotaStore({
-        file: path.join(context.globalStorageUri.fsPath, 'live-quota.json'),
-        clock: realClock,
-      }),
-      windowId: vscode.env.sessionId,
-      clock: realClock,
-      reservePerAnalysis: RESERVE_PER_ANALYSIS,
-    }),
-  });
-  // Card 14: the same detection core as the manual command. Its client is bound only here.
-  // Card 15: no SDK retries, so every billed request passes the controller, which counts it and
-  // reacts to provider errors classified outside the core.
-  const adrs = createAdrReader();
-  const real = new RealDetector({
-    client: live.wrap((systemPrompt, userMessage, signal) =>
+    // Card 15: no SDK retries, so every billed request passes the controller, which counts it and
+    // reacts to provider errors classified outside the core.
+    client: (systemPrompt, userMessage, signal) =>
       callClaude(systemPrompt, userMessage, signal, undefined, {
         maxRetries: 0,
       }).catch((error: unknown) => {
         throw classifyClaudeError(error) ?? error;
       }),
-    ),
     adrsFor: () => adrs.read(),
-    clock: realClock,
     fileNameOf: (fileUri) => vscode.Uri.parse(fileUri).fsPath,
-    maxTypes: MAX_LIVE_TYPES,
-  });
-  const detector = new BackgroundDetector({
-    mock,
-    real,
     mode: 'mode' in configuredMode ? configuredMode.mode : DEFAULT_MODE,
-    liveCalls: () => {
-      const gate = live.gate();
-      return gate.open || gate.reason === undefined
-        ? { permitted: true }
-        : { permitted: false, reason: GATE_REASON_TEXT[gate.reason] };
-    },
-    liveSession: () => live.begin(),
-  });
-  // Logs the gate whenever real mode is selected or the gate's state changes in real mode.
-  let loggedGate: LiveGateReason | 'open' | undefined;
-  const logGate = (): void => {
-    if (detector.mode !== 'real') {
-      loggedGate = undefined;
-      return;
-    }
-    const gate = live.gate();
-    const state = gate.reason ?? 'open';
-    if (state === loggedGate) {
-      return;
-    }
-    loggedGate = state;
-    log(
-      `${new Date(realClock.now()).toISOString()} ${
-        gate.reason === undefined
-          ? 'live analysis open'
-          : `live analysis waiting: ${GATE_REASON_TEXT[gate.reason]}`
-      }`,
-    );
-  };
-  logGate();
-  const liveLog = live.onChange(logGate);
-  // Card 15A: one `timing` line per request or cache hit. Durations use the monotonic clock,
-  // so a wall-clock jump can't distort them; the line keeps the channel's ISO prefix.
-  const timeline = new RequestTimeline({
-    now: () => performance.now(),
-    log: (line) => log(`${new Date(realClock.now()).toISOString()} ${line}`),
-  });
-  // Card 17: the one boundary through which fresh results and cache hits reach the labeling UI.
-  const suggestions = new SuggestionStore({ typeKeys: typeKeysFor });
-  // Cards 05–07 add coalescing, debounce and cooldown to this scheduler, not a second sink.
-  const scheduler = new Scheduler({
-    inner: createLoggingSink(log),
-    detector,
-    cache,
-    hash: sha256Hex,
-    log,
-    clock: realClock,
-    quietMs: DEFAULT_QUIET_MS,
-    cooldownMs: DEFAULT_COOLDOWN_MS,
-    maxConcurrent: DEFAULT_MAX_CONCURRENT,
-    observer: timeline,
-    admission: modeAdmission({ detector, controller: live }),
-    onDelivery: (delivery) => void suggestions.deliver(delivery),
+    mockVersion:
+      'version' in configured ? configured.version : DEFAULT_MOCK_VERSION,
+    workspaceIdOf: (fileUri) =>
+      vscode.workspace
+        .getWorkspaceFolder(vscode.Uri.parse(fileUri))
+        ?.uri.toString() ?? NO_WORKSPACE_ID,
   });
   // Card 17: passive hints, and their click, through the manual command's labeling controller.
-  const presenter = new SuggestionPresenter({
-    store: suggestions,
-    detectorVersion: () => detector.version,
-    hash: sha256Hex,
-  });
   const suggestionLens = new SuggestionLens({
     store: suggestions,
     detectorVersion: () => detector.version,
@@ -319,23 +234,10 @@ export function startBackgroundAgent(
   const forgetClosed = vscode.workspace.onDidCloseTextDocument((document) =>
     suggestions.fileClosed(document.uri.toString()),
   );
-  // Card 17: while a file has pending previews, their inserted text is not the engineer's code:
-  // its analysis waits and its hints hide, and it is analysed once after the last is resolved.
-  const stopPendingWatch = annotations.onDidChangePending(({ uri, count }) => {
-    const workspaceId =
-      vscode.workspace
-        .getWorkspaceFolder(vscode.Uri.parse(uri))
-        ?.uri.toString() ?? NO_WORKSPACE_ID;
-    if (count > 0) {
-      scheduler.holdForLabeling(workspaceId, uri);
-    } else {
-      scheduler.releaseFromLabeling(workspaceId, uri);
-    }
-    suggestions.setPendingPreviews(uri, count);
-  });
-  const stopResolveWatch = annotations.onDidResolve(({ id, outcome }) =>
-    presenter.resolved(id, outcome),
+  const stopPendingWatch = annotations.onDidChangePending(
+    labeling.pendingChanged,
   );
+  const stopResolveWatch = annotations.onDidResolve(labeling.resolved);
   // Compared before the startup scan, so the change is known when its count is logged. Only
   // the settings listener below can announce a change, and it exists only once the monitor does.
   const tracker = new DetectorVersionTracker({
@@ -483,7 +385,7 @@ export function startBackgroundAgent(
     statusPanel,
     tracker,
     scheduler,
-    { dispose: liveLog },
+    { dispose: stopGateLog },
     live,
     { dispose: () => detector.dispose() },
     adrs,
