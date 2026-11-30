@@ -2,6 +2,8 @@ import {
   DEFAULT_COOLDOWN_MS,
   DEFAULT_QUIET_MS,
 } from '@/background/scheduler/scheduler';
+import { fileTimeoutMs } from '@/background/detector/realDetector';
+import { LiveCallError } from '@/background/live/liveErrors';
 import { MemoryQuotaStore } from '@/background/live/quotaStore';
 import {
   E2EDoc,
@@ -516,6 +518,160 @@ describe('end to end: scheduling, timing and cache rules (card 18 US2)', () => {
     });
     expect(hits).toHaveLength(4);
     expect(hits).toContain('g');
+    e2e.shutdown();
+  });
+});
+
+describe('end to end: the real detector path fails safely (card 18 US3)', () => {
+  it('E2E-20 a successful analysis is cached and delivered as current suggestions', async () => {
+    const e2e = startE2E({ script: ABSTRACTION });
+    const doc = e2e.open('MultiType.java');
+    await analyse(e2e);
+    expect(e2e.latest(doc)).toMatchObject({ source: 'detector', ok: true });
+    expect(e2e.cached(doc)).toBe(true);
+    expect(e2e.visible(doc)).toHaveLength(3);
+    e2e.shutdown();
+  });
+
+  it('E2E-21 an analysis with no findings is cached and shows nothing', async () => {
+    const e2e = startE2E();
+    const doc = e2e.open('MultiType.java');
+    await analyse(e2e);
+    expect(e2e.latest(doc)).toMatchObject({ ok: true, findings: 0 });
+    expect(e2e.cached(doc)).toBe(true);
+    expect(e2e.visible(doc)).toEqual([]);
+    e2e.shutdown();
+  });
+
+  const failures: readonly (readonly [string, Script])[] = [
+    ['a malformed response', { abstraction: answer('not a TC answer') }],
+    [
+      'one type failing',
+      { modularity: { kind: 'reject', error: new Error('provider error') } },
+    ],
+  ];
+
+  it.each(failures)(
+    'E2E-22 %s: nothing cached, nothing shown, and no retry without a new change',
+    async (_name, script) => {
+      const e2e = startE2E({ script });
+      const doc = e2e.open('MultiType.java');
+      await analyse(e2e);
+      expect(e2e.latest(doc)?.ok).toBe(false);
+      expect(e2e.cached(doc)).toBe(false);
+      expect(e2e.visible(doc)).toEqual([]);
+      await e2e.tick(COOL * 6);
+      expect(e2e.started()).toBe(1);
+      e2e.shutdown();
+    },
+  );
+
+  it('E2E-22 a timeout: nothing cached or shown, and no retry without a new change', async () => {
+    const e2e = startE2E({ script: HOLD_ALL });
+    const doc = e2e.open('A.java', classWith('a'));
+    await e2e.tick(QUIET);
+    expect(e2e.started()).toBe(1);
+    await e2e.tick(fileTimeoutMs(1) + 1000); // one type's time limit passes
+    await flush(20);
+    expect(e2e.latest(doc)?.ok).toBe(false);
+    expect(e2e.claude.calls.every((c) => c.signal.aborted)).toBe(true);
+    expect(e2e.cached(doc)).toBe(false);
+    await e2e.tick(COOL * 6);
+    expect(e2e.started()).toBe(1);
+    e2e.shutdown();
+  });
+
+  it('E2E-22 a cancellation (live analysis disabled mid-run): nothing cached or shown, and no retry while disabled', async () => {
+    const e2e = startE2E({ script: HOLD_ALL });
+    const doc = e2e.open('A.java', classWith('a'));
+    await e2e.tick(QUIET);
+    // What Technical Credit: Disable Live Background Analysis does.
+    e2e.setLiveEnabled(false);
+    e2e.assembly.live.disable();
+    e2e.assembly.detector.cancelLive();
+    await flush(20);
+    expect(e2e.claude.calls.every((c) => c.signal.aborted)).toBe(true);
+    expect(e2e.cached(doc)).toBe(false);
+    expect(e2e.visible(doc)).toEqual([]);
+    await e2e.tick(COOL * 6);
+    expect(e2e.started()).toBe(1);
+    e2e.shutdown();
+  });
+
+  it('E2E-22 a rate limit: nothing cached or shown, the gate pauses, and the content is retried once only after the pause', async () => {
+    const e2e = startE2E({
+      script: {
+        abstraction: {
+          kind: 'reject',
+          error: new LiveCallError('rate-limit', 'HTTP 429', 20_000),
+        },
+      },
+    });
+    const doc = e2e.open('A.java', classWith('a'));
+    await analyse(e2e);
+    expect(e2e.started()).toBe(1);
+    expect(e2e.cached(doc)).toBe(false);
+    expect(e2e.visible(doc)).toEqual([]);
+    expect(e2e.assembly.live.gate().reason).toBe('paused');
+
+    await e2e.tick(15_000); // still paused: no retry
+    expect(e2e.started()).toBe(1);
+    await e2e.tick(10_000); // the pause ended: one retry, rate-limited again
+    await flush(20);
+    expect(e2e.started()).toBe(2);
+    await e2e.tick(120_000); // interrupted twice: it waits for an edit or Retry
+    expect(e2e.started()).toBe(2);
+    e2e.shutdown();
+  });
+
+  it('E2E-23 a missing or rejected credential: no paid call, the state is reported, and nothing loops', async () => {
+    const missing = startE2E({ credential: false });
+    const doc = missing.open('A.java', classWith('a'));
+    await missing.tick(QUIET + COOL * 6);
+    expect(missing.claude.calls).toEqual([]);
+    expect(missing.assembly.live.gate().reason).toBe('credential-missing');
+    expect(
+      missing.assembly.scheduler.fileState(W, doc.fileUri)?.waitingFor,
+    ).toBe('live');
+    missing.shutdown();
+
+    const rejected = startE2E({
+      script: {
+        abstraction: {
+          kind: 'reject',
+          error: new LiveCallError('auth', 'HTTP 401'),
+        },
+      },
+    });
+    const first = rejected.open('A.java', classWith('a'));
+    await analyse(rejected);
+    expect(rejected.assembly.live.gate().reason).toBe('credential-invalid');
+    expect(rejected.cached(first)).toBe(false);
+    rejected.edit(first, classWith('b')); // new content waits; it isn't sent
+    await rejected.tick(QUIET + COOL * 6);
+    expect(rejected.started()).toBe(1);
+    rejected.shutdown();
+  });
+
+  it('E2E-24 a result from an earlier detector version is neither shown nor reused', async () => {
+    const e2e = startE2E({ mode: 'mock' });
+    const doc = e2e.open('MultiType.java');
+    await analyse(e2e);
+    await e2e.tick(5000);
+    await flush(20);
+    expect(e2e.started()).toBe(1);
+    expect(e2e.visible(doc).length).toBeGreaterThan(0);
+    expect(e2e.visible(doc).every((s) => s.mock)).toBe(true);
+
+    e2e.assembly.mock.setVersion('mock-e2e-2');
+    expect(e2e.visible(doc)).toEqual([]); // stale the moment the version changes
+    e2e.events.rescan([doc]); // as the version tracker does
+    // The re-analysis waits out the first one's cooldown, then the mock's 2 s delay.
+    await e2e.tick(COOL + 5000);
+    await flush(20);
+    expect(e2e.started()).toBe(2); // the old version's cache entry wasn't reused
+    expect(e2e.assembly.detector.version).toBe('mock:mock-e2e-2');
+    expect(e2e.visible(doc).length).toBeGreaterThan(0); // current again, for the new version
     e2e.shutdown();
   });
 });
