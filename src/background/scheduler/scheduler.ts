@@ -162,7 +162,7 @@ export interface FileStateView {
    * have passed and the work waits for a free call slot (card 11), or `'live'` when a slot is
    * free but the admission check refuses the call (card 15).
    */
-  readonly waitingFor?: 'quiet' | 'cooldown' | 'slot' | 'live';
+  readonly waitingFor?: 'quiet' | 'cooldown' | 'slot' | 'live' | 'labeling';
   /**
    * `false` after close: while the closed file's request still runs, or (card 07) while its
    * cooldown does, so a reopen still waits for it. Closed files never receive results.
@@ -384,6 +384,8 @@ export class Scheduler implements SnapshotSink {
   private readonly admission?: Admission;
   private readonly stopAdmission?: () => void;
   private readonly states = new Map<string, FileState>();
+  /** Card 17: files with pending previews; their background analysis waits. */
+  private readonly held = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private notifyQueued = false;
   private readonly counts: Record<keyof SchedulerStats, number> = {
@@ -475,7 +477,11 @@ export class Scheduler implements SnapshotSink {
     }
     const subject = this.subjectOf(state, item);
     this.observe((o) => o.changed?.(subject));
-    if (state.active === undefined && this.isDue(state)) {
+    if (
+      state.active === undefined &&
+      !this.held.has(key) &&
+      this.isDue(state)
+    ) {
       if (state.pending !== undefined) {
         // Superseded by this snapshot, which starts now instead.
         state.pending = undefined;
@@ -525,7 +531,47 @@ export class Scheduler implements SnapshotSink {
     }
     this.states.clear();
     this.slotQueue = [];
+    this.held.clear();
     this.runningCount = 0;
+  }
+
+  /**
+   * Card 17: the file has pending previews, whose inserted text changes it. Until released, its
+   * reports still update the latest and pending content, but nothing is analysed and no wake-up
+   * is set. A request already running finishes. Idempotent; `releaseFromLabeling` ends it.
+   */
+  holdForLabeling(workspaceId: string, fileUri: string): void {
+    const key = keyOf(workspaceId, fileUri);
+    if (this.disposed || this.held.has(key)) {
+      return;
+    }
+    this.held.add(key);
+    const state = this.states.get(key);
+    if (state !== undefined) {
+      this.cancelWakeup(state);
+      this.dequeue(state);
+    }
+    this.line(`held for labeling ${fileUri}`);
+  }
+
+  /**
+   * Card 17: the file's last pending preview was resolved. Its latest pending content, if any,
+   * goes on once, through the quiet period, cooldown, cache and admission as usual. Idempotent.
+   *
+   * The quiet period restarts here: Dismiss resolves a preview before its text is deleted, so
+   * the edit that removes it arrives just after, and only that final content is analysed.
+   */
+  releaseFromLabeling(workspaceId: string, fileUri: string): void {
+    const key = keyOf(workspaceId, fileUri);
+    if (this.disposed || !this.held.delete(key)) {
+      return;
+    }
+    this.line(`released from labeling ${fileUri}`);
+    const state = this.states.get(key);
+    if (state !== undefined) {
+      state.lastChangeAt = Math.max(state.lastChangeAt, this.clock.now());
+      this.advance(state);
+    }
   }
 
   /**
@@ -647,8 +693,9 @@ export class Scheduler implements SnapshotSink {
       lastChangeAt: state.lastChangeAt,
       ...(pending && {
         eligibleAt: this.eligibleAt(state),
-        waitingFor:
-          state.slotWait !== undefined
+        waitingFor: this.held.has(state.key)
+          ? 'labeling'
+          : state.slotWait !== undefined
             ? this.queueReason()
             : this.waitingFor(state),
       }),
@@ -931,6 +978,13 @@ export class Scheduler implements SnapshotSink {
   private advance(state: FileState, fromQueue?: SlotWait): boolean {
     const next = state.pending;
     if (next === undefined || state.active !== undefined || !state.open) {
+      return false;
+    }
+    // Card 17: while the file has pending previews, its work waits with no timer and no queue
+    // place; `releaseFromLabeling` brings it back here.
+    if (this.held.has(state.key)) {
+      this.cancelWakeup(state);
+      this.dequeue(state);
       return false;
     }
     if (this.isDue(state)) {

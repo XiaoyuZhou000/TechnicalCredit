@@ -20,6 +20,8 @@ export interface PreviewedFinding {
   readonly fileUri: string;
   readonly line: number;
   readonly finding: DetectorFinding;
+  /** Its type's key when it was previewed; absent if none was known. */
+  readonly typeKey?: string;
 }
 
 export interface SuggestionPresenterOptions {
@@ -72,16 +74,43 @@ export class SuggestionPresenter {
     ids.forEach((id, i) => {
       const finding = suggestion.findings[i];
       if (finding !== undefined) {
-        this.previewed.set(id, { fileUri: target.fileUri, line, finding });
+        this.previewed.set(id, {
+          fileUri: target.fileUri,
+          line,
+          finding,
+          ...(suggestion.typeKey !== undefined && {
+            typeKey: suggestion.typeKey,
+          }),
+        });
       }
     });
     return 'previewed';
   }
 
-  /** The finding a preview stands for, once it is accepted or dismissed; forgets it. */
+  /** The finding a preview stands for, once it is resolved; forgets it. */
   takeResolved(id: string): PreviewedFinding | undefined {
     const previewed = this.previewed.get(id);
     this.previewed.delete(id);
     return previewed;
+  }
+
+  /**
+   * A preview was resolved. An engineer's Accept or Dismiss marks its finding handled in the
+   * store; a preview replaced by a new one in the same file is just forgotten.
+   */
+  resolved(id: string, outcome: 'accepted' | 'dismissed' | 'replaced'): void {
+    const previewed = this.takeResolved(id);
+    if (
+      previewed === undefined ||
+      previewed.typeKey === undefined ||
+      outcome === 'replaced'
+    ) {
+      return;
+    }
+    this.store.markHandled(
+      previewed.fileUri,
+      previewed.typeKey,
+      previewed.finding.result.category,
+    );
   }
 }

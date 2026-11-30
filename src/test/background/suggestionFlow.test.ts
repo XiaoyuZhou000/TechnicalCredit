@@ -12,11 +12,18 @@ import { SuggestionPresenter } from '@/background/suggestions/suggestionPresente
 import {
   SuggestionStore,
   type SuggestionQuery,
+  type TypeKeys,
 } from '@/background/suggestions/suggestionStore';
+import { typeKeysFor } from '@/background/suggestions/typeKeys';
 import type { CacheStore } from '@/background/cache/resultCache';
 import { formatTCComment } from '@/comment/formatComment';
-import { createFakeTimers } from '@/test/background/fakeTimers';
+import { PendingPreviews } from '@/comment/pendingPreviews';
+import {
+  createFakeTimers,
+  type FakeTimers,
+} from '@/test/background/fakeTimers';
 import { createMemoryCacheStore } from '@/test/background/memoryCacheStore';
+import { initParser } from '@/test/context/parserSetup';
 
 jest.mock('@/utils/claude', () => {
   throw new Error('@/utils/claude must not be loaded by offline tests');
@@ -94,6 +101,14 @@ class ScriptedDetector implements Detector {
 
   answer(index: number): void {
     const { input } = this.calls[index];
+    // As the real detector does: the TC annotation's form isn't valid Java (known issue 37).
+    if (input.content.includes('@TechnicalCredit({')) {
+      this.calls[index].resolve({
+        ok: false,
+        failure: { kind: 'skipped', reason: 'syntax-errors' },
+      });
+      return;
+    }
     const findings = input.content
       .split('\n')
       .flatMap((text, line) =>
@@ -122,17 +137,26 @@ function settle(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function setup(cacheStore: CacheStore = createMemoryCacheStore()) {
+interface SetupOptions {
+  readonly timers?: FakeTimers;
+  readonly quietMs?: number;
+  readonly typeKeys?: TypeKeys;
+}
+
+function setup(
+  cacheStore: CacheStore = createMemoryCacheStore(),
+  options: SetupOptions = {},
+) {
   const detector = new ScriptedDetector();
-  const store = new SuggestionStore();
+  const store = new SuggestionStore({ typeKeys: options.typeKeys });
   const scheduler = new Scheduler({
     inner: { submit: () => {}, closed: () => {} },
     detector,
     cache: new ResultCache({ store: cacheStore, now: () => 0 }),
     hash: sha256Hex,
     log: () => {},
-    clock: createFakeTimers(),
-    quietMs: 0,
+    clock: options.timers ?? createFakeTimers(),
+    quietMs: options.quietMs ?? 0,
     cooldownMs: 0,
     onDelivery: (d) => void store.deliver(d),
   });
@@ -274,5 +298,182 @@ describe('previewing a suggestion through the labeling flow (card 17)', () => {
     detector.setVersion('claude:fp-2');
     expect(await presenter.preview(target(SOURCE), 2, sink)).toBe('stale');
     expect(sink.previews).toHaveLength(0);
+  });
+});
+
+/** Delivery with real type keys parses first, which takes more than one turn. */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await settle();
+  }
+}
+
+/**
+ * The labeling UI without VS Code: the document, the real pending-preview model, and the same
+ * wiring the composition root does (holds, hidden hints, handled findings). Edits arrive as the
+ * editor reports them: the preview's insert before its ids exist; Dismiss's delete just after the
+ * preview is resolved.
+ */
+async function labeling() {
+  const timers = createFakeTimers();
+  const QUIET = 1_000;
+  const run = setup(createMemoryCacheStore(), {
+    timers,
+    quietMs: QUIET,
+    typeKeys: typeKeysFor,
+  });
+  let content = SOURCE;
+  let version = 1;
+  const report = () =>
+    run.scheduler.submit({
+      ...snap(content, version),
+      trigger: 'edit',
+      observedAt: timers.now(),
+    });
+  const edit = (next: string) => {
+    content = next;
+    version += 1;
+    report();
+  };
+
+  report();
+  timers.advance(QUIET);
+  run.detector.answer(0);
+  // The parser's first use loads its grammar: wait for the delivery itself.
+  for (let i = 0; i < 200; i++) {
+    if (run.store.suggestionsFor(run.read(SOURCE)).length > 0) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+
+  const presenter = new SuggestionPresenter({
+    store: run.store,
+    detectorVersion: () => run.detector.version,
+    hash: sha256Hex,
+  });
+  let n = 0;
+  const previews = new PendingPreviews(() => `p${++n}`);
+  previews.onPending(({ uri, count }) => {
+    if (count > 0) {
+      run.scheduler.holdForLabeling(W, uri);
+    } else {
+      run.scheduler.releaseFromLabeling(W, uri);
+    }
+    run.store.setPendingPreviews(uri, count);
+  });
+  previews.onResolved(({ id, outcome }) => presenter.resolved(id, outcome));
+
+  const sink = {
+    previewAll: (texts: string[], line: number) => {
+      const lines = content.split('\n');
+      const inserted = texts.flatMap((t) => t.split('\n'));
+      edit(
+        [...lines.slice(0, line), ...inserted, ...lines.slice(line)].join('\n'),
+      );
+      let start = line;
+      const ranges = texts.map((t) => {
+        const count = t.split('\n').length;
+        const range = { start, end: start + count - 1 };
+        start += count;
+        return range;
+      });
+      return Promise.resolve(previews.add(A_URI, ranges));
+    },
+  };
+  const dismiss = (id: string) => {
+    const dismissed = previews.dismiss(id);
+    if (dismissed !== undefined) {
+      const lines = content.split('\n');
+      lines.splice(
+        dismissed.deleteLines.start,
+        dismissed.deleteLines.end - dismissed.deleteLines.start + 1,
+      );
+      edit(lines.join('\n'));
+    }
+  };
+  const visible = () => run.store.suggestionsFor(run.read(content));
+  return {
+    ...run,
+    timers,
+    QUIET,
+    presenter,
+    previews,
+    sink,
+    dismiss,
+    edit,
+    visible,
+    content: () => content,
+  };
+}
+
+describe('labeling a suggestion without a feedback loop (card 17)', () => {
+  beforeAll(() => {
+    initParser();
+  });
+
+  it('analyses nothing while a preview is pending, and the final content once after Dismiss', async () => {
+    const run = await labeling();
+    expect(await run.presenter.preview(target(SOURCE), 6, run.sink)).toBe(
+      'previewed',
+    );
+    expect(run.visible()).toEqual([]);
+
+    run.timers.advance(60_000);
+    expect(run.detector.calls).toHaveLength(1);
+
+    const [id] = run.previews.itemsFor(A_URI).map((item) => item.id);
+    run.dismiss(id);
+    expect(run.content()).toBe(SOURCE);
+    run.timers.advance(run.QUIET);
+
+    // Back to content already analysed: the cache answers, with no second analysis.
+    expect(run.detector.calls).toHaveLength(1);
+    await flush();
+    expect(run.visible().map((s) => s.line)).toEqual([2]);
+  });
+
+  it('runs one analysis after Accept, and offers nothing for content that does not parse', async () => {
+    const run = await labeling();
+    await run.presenter.preview(target(SOURCE), 2, run.sink);
+    const [id] = run.previews.itemsFor(A_URI).map((item) => item.id);
+    run.previews.accept(id);
+    run.timers.advance(run.QUIET);
+
+    expect(run.detector.calls.map((c) => c.input.content)).toEqual([
+      SOURCE,
+      run.content(),
+    ]);
+    run.timers.advance(60_000);
+    expect(run.detector.calls).toHaveLength(2);
+
+    // Known issue 37: the accepted annotation leaves the file unparsable, so it is skipped and
+    // no suggestion is shown for it until it parses again.
+    run.detector.answer(1);
+    await flush();
+    expect(run.visible()).toEqual([]);
+  });
+
+  it("offers a dismissed finding again once its type's code changes, and not before", async () => {
+    const run = await labeling();
+    await run.presenter.preview(target(SOURCE), 6, run.sink);
+    run.dismiss(run.previews.itemsFor(A_URI)[0].id);
+    run.timers.advance(run.QUIET);
+    await flush();
+    expect(run.visible().map((s) => s.line)).toEqual([2]);
+
+    // An edit in another type: B's key is unchanged, so it stays handled.
+    run.edit(SOURCE.replace('void a() {}', 'void a() { int x; }'));
+    run.timers.advance(run.QUIET);
+    run.detector.answer(1);
+    await flush();
+    expect(run.visible().map((s) => s.line)).toEqual([2]);
+
+    // An edit inside B: offered again.
+    run.edit(run.content().replace('void b() {}', 'void b() { int y; }'));
+    run.timers.advance(run.QUIET);
+    run.detector.answer(2);
+    await flush();
+    expect(run.visible().map((s) => s.line)).toEqual([2, 6]);
   });
 });

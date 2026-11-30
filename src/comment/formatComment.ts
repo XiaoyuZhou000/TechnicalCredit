@@ -31,6 +31,13 @@ function wrapLine(line: string, indent: string): string {
 }
 
 /**
+ * Card 17: the first line of every previewed comment for a mock finding, so it can never be read
+ * as real Technical Credit advice.
+ */
+export const MOCK_SUGGESTION_COMMENT =
+  '// Mock suggestion: not real Technical Credit advice';
+
+/**
  * Renders a TC result as a `@TechnicalCredit({ … })` annotation, indented to
  * align with the analysed code.
  */

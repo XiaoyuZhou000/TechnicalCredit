@@ -180,3 +180,68 @@ describe('SuggestionStore: never for changed content (US-09)', () => {
     ).toBeUndefined();
   });
 });
+
+describe('SuggestionStore: handled findings and pending previews (card 17 US5)', () => {
+  /** Keys the type at line 2 by a marker in the content, as if its code were that marker. */
+  const keyedBy =
+    (marker: string): TypeKeys =>
+    () =>
+      Promise.resolve(
+        new Map([
+          [2, `type:${marker}`],
+          [9, 'type:other'],
+        ]),
+      );
+
+  it('hides a handled finding by type and category, across later deliveries', async () => {
+    const store = new SuggestionStore({ typeKeys: keyedBy('same') });
+    await store.deliver(delivery());
+    const [first] = store.suggestionsFor(query());
+    expect(first.typeKey).toBe('type:same');
+
+    store.markHandled(URI, 'type:same', 'modularity');
+    await store.deliver(delivery({ contentHash: 'c'.repeat(64) }));
+
+    const later = store.suggestionsFor(query({ contentHash: 'c'.repeat(64) }));
+    expect(
+      later.map((s) => [s.line, s.findings.map((f) => f.result.category)]),
+    ).toEqual([
+      [2, ['abstraction']],
+      [9, ['modularity']],
+    ]);
+  });
+
+  it('drops a suggestion whose findings are all handled', async () => {
+    const store = new SuggestionStore({ typeKeys: keyedBy('same') });
+    await store.deliver(delivery());
+    store.markHandled(URI, 'type:same', 'modularity');
+    store.markHandled(URI, 'type:same', 'abstraction');
+    expect(store.suggestionsFor(query()).map((s) => s.line)).toEqual([9]);
+  });
+
+  it("brings a handled finding back once its type's code changes", async () => {
+    const store = new SuggestionStore({ typeKeys: keyedBy('before') });
+    await store.deliver(delivery());
+    store.markHandled(URI, 'type:before', 'modularity');
+
+    const edited = new SuggestionStore({ typeKeys: keyedBy('after') });
+    edited.markHandled(URI, 'type:before', 'modularity');
+    await edited.deliver(delivery());
+    expect(edited.suggestionsFor(query())[0].findings).toHaveLength(2);
+  });
+
+  it('hides every suggestion of a file while it has pending previews, and notifies', async () => {
+    const store = new SuggestionStore({ typeKeys: lineKeys });
+    await store.deliver(delivery());
+    const heard = jest.fn();
+    store.onChange(heard);
+
+    store.setPendingPreviews(URI, 2);
+    expect(store.suggestionsFor(query())).toEqual([]);
+    expect(store.forPreview({ ...query(), line: 2 })).toBeUndefined();
+
+    store.setPendingPreviews(URI, 0);
+    expect(store.suggestionsFor(query())).toHaveLength(2);
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+});

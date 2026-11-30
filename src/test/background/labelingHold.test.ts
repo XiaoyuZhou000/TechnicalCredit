@@ -210,3 +210,92 @@ describe('result delivery (card 17)', () => {
     expect(lines.every((l) => !l.includes(SECRET))).toBe(true);
   });
 });
+
+describe('holding a file while it has pending previews (card 17)', () => {
+  it('analyses nothing while held, keeping only the latest content, with no timer', async () => {
+    const { scheduler, detector, timers } = setup({ quietMs: 3_000 });
+    scheduler.holdForLabeling(W, A_URI);
+    scheduler.submit(snap('one', 1));
+    scheduler.submit(snap('two', 2));
+    timers.advance(10_000);
+
+    expect(detector.calls).toHaveLength(0);
+    expect(timers.pendingCount).toBe(0);
+    expect(scheduler.fileState(W, A_URI)).toMatchObject({
+      pending: { version: 2 },
+      waitingFor: 'labeling',
+    });
+  });
+
+  it('runs exactly one analysis of the latest content on release, through the usual rules', async () => {
+    const { scheduler, detector, timers } = setup({ quietMs: 3_000 });
+    scheduler.holdForLabeling(W, A_URI);
+    scheduler.submit(snap('one', 1));
+    const latest = snap('two', 2);
+    scheduler.submit(latest);
+
+    scheduler.releaseFromLabeling(W, A_URI);
+    expect(detector.calls).toHaveLength(0);
+    // The quiet period still applies, from the last change.
+    timers.advance(3_000);
+
+    expect(detector.calls.map((c) => c.input.content)).toEqual([
+      latest.content,
+    ]);
+  });
+
+  it('restarts the quiet period on release, so the edit that removes a dismissed preview is what runs', async () => {
+    const { scheduler, detector, timers } = setup({ quietMs: 3_000 });
+    scheduler.holdForLabeling(W, A_URI);
+    scheduler.submit(snap('with preview', 1));
+    timers.advance(60_000);
+
+    // Dismiss resolves first, then deletes the preview's text.
+    scheduler.releaseFromLabeling(W, A_URI);
+    expect(detector.calls).toHaveLength(0);
+    const removed = { ...snap('without preview', 2), observedAt: timers.now() };
+    scheduler.submit(removed);
+    timers.advance(3_000);
+
+    expect(detector.calls.map((c) => c.input.content)).toEqual([
+      removed.content,
+    ]);
+  });
+
+  it('lets a request already running finish, and holds what comes after', async () => {
+    const { scheduler, detector, delivered } = setup();
+    scheduler.submit(snap('one', 1));
+    scheduler.holdForLabeling(W, A_URI);
+    scheduler.submit(snap('two', 2));
+
+    detector.calls[0].resolve(ok([0]));
+    await settle();
+
+    expect(delivered).toHaveLength(1);
+    expect(detector.calls).toHaveLength(1);
+    expect(scheduler.fileState(W, A_URI)?.waitingFor).toBe('labeling');
+
+    scheduler.releaseFromLabeling(W, A_URI);
+    expect(detector.calls).toHaveLength(2);
+  });
+
+  it('is idempotent, and leaves other files alone', () => {
+    const { scheduler, detector } = setup();
+    scheduler.holdForLabeling(W, A_URI);
+    scheduler.holdForLabeling(W, A_URI);
+    scheduler.submit(snap('a', 1));
+    scheduler.submit(snap('b', 1, `${W}/B.java`));
+    expect(detector.calls.map((c) => c.input.fileUri)).toEqual([`${W}/B.java`]);
+
+    scheduler.releaseFromLabeling(W, A_URI);
+    scheduler.releaseFromLabeling(W, A_URI);
+    expect(detector.calls).toHaveLength(2);
+  });
+
+  it('runs nothing on release when there is no pending work', () => {
+    const { scheduler, detector } = setup();
+    scheduler.holdForLabeling(W, A_URI);
+    scheduler.releaseFromLabeling(W, A_URI);
+    expect(detector.calls).toHaveLength(0);
+  });
+});

@@ -24,6 +24,8 @@ export interface Suggestion {
   readonly findings: readonly DetectorFinding[];
   /** From the mock detector: never to be presented as real Technical Credit advice. */
   readonly mock: boolean;
+  /** The key for this type's own code; a handled finding is remembered by it. */
+  readonly typeKey?: string;
   /** What it was computed for; a click checks it again. */
   readonly identity: {
     readonly contentHash: string;
@@ -40,6 +42,14 @@ interface StoredResult {
 
 const noKeys: TypeKeys = () => Promise.resolve(new Map());
 
+function handledKey(
+  fileUri: string,
+  typeKey: string,
+  category: string,
+): string {
+  return JSON.stringify([fileUri, typeKey, category]);
+}
+
 /**
  * Card 17: the one delivery boundary between background results and the labeling UI (see
  * ARCHITECTURE.md, "Background suggestions (card 17)"). Fresh results and cache hits arrive the
@@ -54,6 +64,10 @@ export class SuggestionStore {
   /** The newest delivery per file, so a slower older one can't overwrite it. */
   private readonly latest = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
+  /** Findings the engineer accepted or dismissed, by file, type key and category; this session only. */
+  private readonly handled = new Set<string>();
+  /** Files with pending previews: their suggestions are hidden until the previews are resolved. */
+  private readonly pendingPreviews = new Set<string>();
   private deliveries = 0;
   private disposed = false;
 
@@ -88,12 +102,21 @@ export class SuggestionStore {
 
   suggestionsFor(query: SuggestionQuery): readonly Suggestion[] {
     const stored = this.current(query);
-    if (stored === undefined) {
+    if (stored === undefined || this.pendingPreviews.has(query.fileUri)) {
       return [];
     }
     const byLine = new Map<number, DetectorFinding[]>();
     for (const finding of stored.findings) {
       if (finding.line < 0 || finding.line >= query.lineCount) {
+        continue;
+      }
+      const typeKey = stored.typeKeys.get(finding.line);
+      if (
+        typeKey !== undefined &&
+        this.handled.has(
+          handledKey(query.fileUri, typeKey, finding.result.category),
+        )
+      ) {
         continue;
       }
       const group = byLine.get(finding.line) ?? [];
@@ -102,18 +125,42 @@ export class SuggestionStore {
     }
     return [...byLine.entries()]
       .sort(([a], [b]) => a - b)
-      .map(([line, findings]) =>
-        Object.freeze({
+      .map(([line, findings]) => {
+        const typeKey = stored.typeKeys.get(line);
+        return Object.freeze({
           fileUri: query.fileUri,
           line,
           findings: Object.freeze(findings),
           mock: stored.detectorVersion.startsWith('mock:'),
+          ...(typeKey !== undefined && { typeKey }),
           identity: Object.freeze({
             contentHash: stored.contentHash,
             detectorVersion: stored.detectorVersion,
           }),
-        }),
-      );
+        });
+      });
+  }
+
+  /**
+   * The engineer accepted or dismissed this finding: it isn't suggested again while its type's
+   * code is unchanged, for the rest of the session.
+   */
+  markHandled(fileUri: string, typeKey: string, category: string): void {
+    this.handled.add(handledKey(fileUri, typeKey, category));
+    this.notify();
+  }
+
+  /** How many previews the file has pending; while any are, its suggestions stay hidden. */
+  setPendingPreviews(fileUri: string, count: number): void {
+    const had = this.pendingPreviews.has(fileUri);
+    if (count > 0) {
+      this.pendingPreviews.add(fileUri);
+    } else {
+      this.pendingPreviews.delete(fileUri);
+    }
+    if (had !== count > 0) {
+      this.notify();
+    }
   }
 
   /** The same check again, right before a click opens a preview. */
