@@ -211,8 +211,13 @@ export class QuotaLedger {
 
   private current(): QuotaRead {
     const now = this.clock.now();
-    if (this.cache !== undefined && now - this.cache.at < READ_CACHE_MS) {
-      return this.cache.read;
+    if (this.cache !== undefined) {
+      // A negative age means the clock moved back: read again, so future-dated entries are
+      // rebased instead of an old view being kept until the clock catches up.
+      const age = now - this.cache.at;
+      if (age >= 0 && age < READ_CACHE_MS) {
+        return this.cache.read;
+      }
     }
     const read = this.store.read();
     if (read.ok && this.hasFutureEntries(read.state, now)) {

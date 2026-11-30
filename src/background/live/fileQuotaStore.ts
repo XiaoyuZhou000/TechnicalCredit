@@ -198,18 +198,29 @@ export class FileQuotaStore implements QuotaStore {
     } catch (error) {
       return codeOf(error) === 'EEXIST' ? false : undefined;
     }
+    let written = false;
     try {
       fs.writeSync(fd, JSON.stringify(owner));
-      return owner.token;
+      written = true;
     } catch {
-      return undefined;
-    } finally {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Already closed.
-      }
+      // Handled below, once the descriptor is closed.
     }
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // Already closed.
+    }
+    if (written) {
+      return owner.token;
+    }
+    // This attempt created the lock but couldn't name its owner: remove it, so an empty lock
+    // doesn't block every window until unreadable-lock recovery.
+    try {
+      fs.unlinkSync(this.lock);
+    } catch {
+      // Already gone.
+    }
+    return undefined;
   }
 
   private readOwner(): { owner?: LockOwner; mtimeMs: number } | undefined {

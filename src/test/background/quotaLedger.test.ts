@@ -19,6 +19,9 @@ import {
 import type { Clock } from '@/background/scheduler/clock';
 import { createFakeTimers } from '@/test/background/fakeTimers';
 
+/** The `fs` module object itself, which the store reads its functions from at call time. */
+const realFs = jest.requireActual<typeof fs>('fs');
+
 jest.mock('@/utils/claude', () => {
   throw new Error('@/utils/claude must not be loaded by offline tests');
 });
@@ -263,6 +266,35 @@ describe('QuotaLedger: fails closed', () => {
 });
 
 describe('QuotaLedger: clock set back', () => {
+  /** A clock the test can set backwards, as the wall clock can be. */
+  function movableClock(start: number) {
+    let now = start;
+    const clock: Clock = {
+      now: () => now,
+      setTimeout: () => 0,
+      clearTimeout: () => undefined,
+    };
+    return { clock, set: (t: number) => (now = t) };
+  }
+
+  it('reads again when the clock moves back in the same window, instead of keeping an old view', async () => {
+    const { clock, set } = movableClock(10 * USAGE_WINDOW_MS);
+    const ledger = ledgerOn(new MemoryQuotaStore(), 'a', clock, {
+      attemptLimit: 1,
+    });
+    await analysis(ledger, 1);
+    expect(ledger.view()).toMatchObject({ attemptsUsed: 1, admits: false });
+
+    // Three days back, with no new ledger: the future-dated attempt is rebased and saved.
+    set(7 * USAGE_WINDOW_MS);
+    expect(ledger.view().attemptsUsed).toBe(1);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // A day later by the new clock, the rebased attempt has aged out.
+    set(8 * USAGE_WINDOW_MS);
+    expect(ledger.view()).toMatchObject({ attemptsUsed: 0, admits: true });
+  });
+
   it('rebases future-dated entries to now and saves them, so they age out a day later', async () => {
     const clock = createFakeTimers();
     clock.advance(10 * USAGE_WINDOW_MS);
@@ -452,6 +484,23 @@ describe('FileQuotaStore: shared across windows', () => {
     expect(JSON.parse(fs.readFileSync(`${file}.lock`, 'utf8'))).toMatchObject({
       token: 'theirs',
     });
+  });
+
+  it('removes the lock it created when writing its owner fails, so no window is blocked', async () => {
+    const store = lockStore(() => true);
+    const writeSync = jest
+      .spyOn(realFs, 'writeSync')
+      .mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+
+    const failed = await store.transact((state) => state);
+    writeSync.mockRestore();
+
+    expect(failed).toEqual({ ok: false, reason: 'usage record locked' });
+    expect(fs.existsSync(`${file}.lock`)).toBe(false);
+    const next = await store.transact((state) => ({ ...state, attempts: [1] }));
+    expect(next.ok).toBe(true);
   });
 
   it('keeps counting across a restart', async () => {
