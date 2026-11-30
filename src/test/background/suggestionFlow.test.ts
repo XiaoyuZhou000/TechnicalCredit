@@ -8,11 +8,13 @@ import {
 } from '@/background/detector/detector';
 import type { FileSnapshot } from '@/background/events/fileEvents';
 import { Scheduler } from '@/background/scheduler/scheduler';
+import { SuggestionPresenter } from '@/background/suggestions/suggestionPresenter';
 import {
   SuggestionStore,
   type SuggestionQuery,
 } from '@/background/suggestions/suggestionStore';
 import type { CacheStore } from '@/background/cache/resultCache';
+import { formatTCComment } from '@/comment/formatComment';
 import { createFakeTimers } from '@/test/background/fakeTimers';
 import { createMemoryCacheStore } from '@/test/background/memoryCacheStore';
 
@@ -95,7 +97,7 @@ class ScriptedDetector implements Detector {
     const findings = input.content
       .split('\n')
       .flatMap((text, line) =>
-        /^(public )?class /.test(text) ? [findingAt(line)] : [],
+        /^\s*(public )?class /.test(text) ? [findingAt(line)] : [],
       );
     this.calls[index].resolve({
       ok: true,
@@ -197,5 +199,80 @@ describe('suggestions from the background agent (card 17)', () => {
     detector.setVersion('claude:fp-2');
 
     expect(store.suggestionsFor(read(SOURCE))).toEqual([]);
+  });
+});
+
+/** The editor side of a click, without VS Code: the document and a recording preview. */
+function target(content: string) {
+  const lines = content.split('\n');
+  return {
+    fileUri: A_URI,
+    text: content,
+    lineCount: lines.length,
+    lineText: (line: number) => lines[line] ?? '',
+  };
+}
+
+function recordingSink() {
+  const previews: { texts: string[]; line: number }[] = [];
+  let next = 0;
+  return {
+    previews,
+    previewAll: (texts: string[], line: number) => {
+      previews.push({ texts, line });
+      return Promise.resolve(texts.map(() => `p${++next}`));
+    },
+  };
+}
+
+describe('previewing a suggestion through the labeling flow (card 17)', () => {
+  async function analysed() {
+    const run = setup();
+    run.scheduler.submit(snap(SOURCE));
+    run.detector.answer(0);
+    await settle();
+    const presenter = new SuggestionPresenter({
+      store: run.store,
+      detectorVersion: () => run.detector.version,
+      hash: sha256Hex,
+    });
+    return { ...run, presenter };
+  }
+
+  it('previews one formatted comment per finding at the type line, with its indentation', async () => {
+    const indented = SOURCE.replace('class B {', '  class B {');
+    const run = setup();
+    run.scheduler.submit(snap(indented));
+    run.detector.answer(0);
+    await settle();
+    const presenter = new SuggestionPresenter({
+      store: run.store,
+      detectorVersion: () => run.detector.version,
+      hash: sha256Hex,
+    });
+    const sink = recordingSink();
+
+    expect(await presenter.preview(target(indented), 6, sink)).toBe(
+      'previewed',
+    );
+    expect(sink.previews).toEqual([
+      { line: 6, texts: [formatTCComment(findingAt(6).result, '  ')] },
+    ]);
+  });
+
+  it('opens nothing when the document changed since the hint was drawn', async () => {
+    const { presenter } = await analysed();
+    const sink = recordingSink();
+    const edited = SOURCE.replace('void a() {}', 'void a() { int y; }');
+    expect(await presenter.preview(target(edited), 2, sink)).toBe('stale');
+    expect(sink.previews).toHaveLength(0);
+  });
+
+  it('opens nothing when the detector version changed since the hint was drawn', async () => {
+    const { presenter, detector } = await analysed();
+    const sink = recordingSink();
+    detector.setVersion('claude:fp-2');
+    expect(await presenter.preview(target(SOURCE), 2, sink)).toBe('stale');
+    expect(sink.previews).toHaveLength(0);
   });
 });

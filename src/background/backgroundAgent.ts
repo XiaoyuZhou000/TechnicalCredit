@@ -39,7 +39,13 @@ import {
 import { RequestTimeline } from '@/background/scheduler/timeline';
 import { BackgroundStatus } from '@/background/status/backgroundStatus';
 import { BackgroundStatusPanel } from '@/background/status/statusPanel';
+import { SuggestionPresenter } from '@/background/suggestions/suggestionPresenter';
+import { SuggestionStore } from '@/background/suggestions/suggestionStore';
 import type { PendingAnnotation } from '@/comment/pendingAnnotation';
+import {
+  registerPreviewSuggestionCommand,
+  SuggestionLens,
+} from '@/comment/suggestionLens';
 import { findAdrs, type AdrSummary } from '@/context/findAdrs';
 import {
   callClaude,
@@ -267,6 +273,8 @@ export function startBackgroundAgent(
     now: () => performance.now(),
     log: (line) => log(`${new Date(realClock.now()).toISOString()} ${line}`),
   });
+  // Card 17: the one boundary through which fresh results and cache hits reach the labeling UI.
+  const suggestions = new SuggestionStore();
   // Cards 05–07 add coalescing, debounce and cooldown to this scheduler, not a second sink.
   const scheduler = new Scheduler({
     inner: createLoggingSink(log),
@@ -280,7 +288,35 @@ export function startBackgroundAgent(
     maxConcurrent: DEFAULT_MAX_CONCURRENT,
     observer: timeline,
     admission: modeAdmission({ detector, controller: live }),
+    onDelivery: (delivery) => void suggestions.deliver(delivery),
   });
+  // Card 17: passive hints, and their click, through the manual command's labeling controller.
+  const presenter = new SuggestionPresenter({
+    store: suggestions,
+    detectorVersion: () => detector.version,
+    hash: sha256Hex,
+  });
+  const suggestionLens = new SuggestionLens({
+    store: suggestions,
+    detectorVersion: () => detector.version,
+    hash: sha256Hex,
+  });
+  const lensRegistration = vscode.languages.registerCodeLensProvider(
+    { language: 'java' },
+    suggestionLens,
+  );
+  const previewSuggestion = registerPreviewSuggestionCommand(
+    presenter,
+    annotations,
+    suggestionLens,
+  );
+  // A version switch makes every result stale until new ones arrive: redraw the hints.
+  const stopVersionRefresh = detector.onVersionChange(() =>
+    suggestionLens.refresh(),
+  );
+  const forgetClosed = vscode.workspace.onDidCloseTextDocument((document) =>
+    suggestions.fileClosed(document.uri.toString()),
+  );
   // Compared before the startup scan, so the change is known when its count is logged. Only
   // the settings listener below can announce a change, and it exists only once the monitor does.
   const tracker = new DetectorVersionTracker({
@@ -413,6 +449,12 @@ export function startBackgroundAgent(
     monitor,
     versionSetting,
     showStatus,
+    previewSuggestion,
+    lensRegistration,
+    forgetClosed,
+    { dispose: stopVersionRefresh },
+    suggestionLens,
+    { dispose: () => suggestions.dispose() },
     enableLive,
     disableLive,
     retryLive,
