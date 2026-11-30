@@ -8,7 +8,10 @@ import {
 } from '@/background/detector/detector';
 import type { FileSnapshot } from '@/background/events/fileEvents';
 import { Scheduler } from '@/background/scheduler/scheduler';
-import { SuggestionPresenter } from '@/background/suggestions/suggestionPresenter';
+import {
+  hintTitle,
+  SuggestionPresenter,
+} from '@/background/suggestions/suggestionPresenter';
 import {
   SuggestionStore,
   type SuggestionQuery,
@@ -16,7 +19,10 @@ import {
 } from '@/background/suggestions/suggestionStore';
 import { typeKeysFor } from '@/background/suggestions/typeKeys';
 import type { CacheStore } from '@/background/cache/resultCache';
-import { formatTCComment } from '@/comment/formatComment';
+import {
+  formatTCComment,
+  MOCK_SUGGESTION_COMMENT,
+} from '@/comment/formatComment';
 import { PendingPreviews } from '@/comment/pendingPreviews';
 import {
   createFakeTimers,
@@ -282,6 +288,39 @@ describe('previewing a suggestion through the labeling flow (card 17)', () => {
     expect(sink.previews).toEqual([
       { line: 6, texts: [formatTCComment(findingAt(6).result, '  ')] },
     ]);
+  });
+
+  it('marks a mock suggestion in its hint and in every previewed comment (US6)', async () => {
+    const run = setup();
+    run.detector.version = 'mock:mock-1';
+    run.scheduler.submit(snap(SOURCE));
+    run.detector.answer(0);
+    await settle();
+    const presenter = new SuggestionPresenter({
+      store: run.store,
+      detectorVersion: () => run.detector.version,
+      hash: sha256Hex,
+    });
+    const [suggestion] = run.store.suggestionsFor(run.read(SOURCE));
+    expect(hintTitle(suggestion.mock)).toContain('not real TC advice');
+
+    const sink = recordingSink();
+    await presenter.preview(target(SOURCE), 2, sink);
+    expect(sink.previews[0].texts).toEqual([
+      `${MOCK_SUGGESTION_COMMENT}
+${formatTCComment(findingAt(2).result, '')}`,
+    ]);
+  });
+
+  it('leaves a real suggestion unmarked', async () => {
+    const { presenter, store, read } = await analysed();
+    const [suggestion] = store.suggestionsFor(read(SOURCE));
+    expect(hintTitle(suggestion.mock)).toBe(
+      '$(lightbulb) TC suggestion available',
+    );
+    const sink = recordingSink();
+    await presenter.preview(target(SOURCE), 2, sink);
+    expect(sink.previews[0].texts[0]).not.toContain(MOCK_SUGGESTION_COMMENT);
   });
 
   it('opens nothing when the document changed since the hint was drawn', async () => {

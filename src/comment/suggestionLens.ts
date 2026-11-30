@@ -1,6 +1,9 @@
 import * as vscode from 'vscode';
 
-import type { SuggestionPresenter } from '@/background/suggestions/suggestionPresenter';
+import {
+  hintTitle,
+  type SuggestionPresenter,
+} from '@/background/suggestions/suggestionPresenter';
 import type { SuggestionStore } from '@/background/suggestions/suggestionStore';
 import type { PendingAnnotation } from '@/comment/pendingAnnotation';
 
@@ -58,7 +61,7 @@ export class SuggestionLens
           new vscode.CodeLens(
             new vscode.Range(suggestion.line, 0, suggestion.line, 0),
             {
-              title: '$(lightbulb) TC suggestion available',
+              title: hintTitle(suggestion.mock),
               command: PREVIEW_SUGGESTION_COMMAND,
               arguments: [uri, suggestion.line],
             },

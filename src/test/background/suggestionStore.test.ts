@@ -83,6 +83,22 @@ describe('SuggestionStore: what is shown', () => {
     });
   });
 
+  it('marks suggestions as mock exactly when the mock detector produced them (US6)', async () => {
+    const store = new SuggestionStore({ typeKeys: lineKeys });
+    const MOCK = 'mock:mock-1';
+    await store.deliver(delivery({ detectorVersion: MOCK }));
+    expect(
+      store.suggestionsFor(query({ detectorVersion: MOCK })).map((s) => s.mock),
+    ).toEqual([true, true]);
+
+    // Only the prefix counts: a real version merely containing "mock" is real.
+    const REAL = 'claude:mock-free-1';
+    await store.deliver(delivery({ detectorVersion: REAL }));
+    expect(
+      store.suggestionsFor(query({ detectorVersion: REAL })).map((s) => s.mock),
+    ).toEqual([false, false]);
+  });
+
   it('shows nothing for a result with no findings', async () => {
     const store = new SuggestionStore({ typeKeys: lineKeys });
     await store.deliver(delivery({ findings: [] }));

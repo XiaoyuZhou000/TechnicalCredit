@@ -1,6 +1,16 @@
 import type { DetectorFinding } from '@/background/detector/detector';
 import type { SuggestionStore } from '@/background/suggestions/suggestionStore';
-import { formatTCComment } from '@/comment/formatComment';
+import {
+  formatTCComment,
+  MOCK_SUGGESTION_COMMENT,
+} from '@/comment/formatComment';
+
+/** A hint's title; a mock one says plainly that it isn't real Technical Credit advice. */
+export function hintTitle(mock: boolean): string {
+  return mock
+    ? '$(beaker) Mock suggestion (not real TC advice)'
+    : '$(lightbulb) TC suggestion available';
+}
 
 /** The open document, as the editor sees it when the engineer clicks a hint. */
 export interface PreviewTarget {
@@ -67,9 +77,13 @@ export class SuggestionPresenter {
       return 'stale';
     }
     const indent = /^\s*/.exec(target.lineText(line))?.[0] ?? '';
-    const texts = suggestion.findings.map((finding) =>
-      formatTCComment(finding.result, indent),
-    );
+    // A mock comment's first line marks it, and Dismiss removes that line with the rest.
+    const texts = suggestion.findings.map((finding) => {
+      const comment = formatTCComment(finding.result, indent);
+      return suggestion.mock
+        ? `${indent}${MOCK_SUGGESTION_COMMENT}\n${comment}`
+        : comment;
+    });
     const ids = await sink.previewAll(texts, line);
     ids.forEach((id, i) => {
       const finding = suggestion.findings[i];
