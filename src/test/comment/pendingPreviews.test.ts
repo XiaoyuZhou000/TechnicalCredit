@@ -1,4 +1,5 @@
 import {
+  lineAfterRemoving,
   PendingPreviews,
   type PendingChange,
   type PendingResolution,
@@ -91,6 +92,13 @@ describe('PendingPreviews', () => {
     expect(changes.at(-1)).toEqual({ uri: A, count: 0 });
   });
 
+  it('reports items removed for a new preview as replaced, not dismissed', () => {
+    const { previews, resolved } = setup();
+    previews.add(A, [{ start: 1, end: 2 }]);
+    previews.dismissFile(A, 'replaced');
+    expect(resolved).toEqual([{ id: 'id-1', uri: A, outcome: 'replaced' }]);
+  });
+
   it('ignores unknown ids', () => {
     const { previews, resolved } = setup();
     expect(previews.accept('nope')).toBeUndefined();
@@ -107,5 +115,51 @@ describe('PendingPreviews', () => {
     previews.onPending(heard);
     previews.add(A, [{ start: 0, end: 0 }]);
     expect(heard).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('PendingPreviews: per file (card 17 US4)', () => {
+  it('keeps every range in a file correct across mixed accepts and dismisses', () => {
+    const { previews } = setup();
+    const ids = previews.add(A, [
+      { start: 2, end: 4 },
+      { start: 5, end: 6 },
+      { start: 7, end: 9 },
+      { start: 10, end: 10 },
+    ]);
+    previews.dismiss(ids[1]); // 2 lines gone: later items move up by 2
+    previews.accept(ids[2]); // stays as text: nothing moves
+    previews.dismiss(ids[0]); // 3 lines gone: later items move up by 3
+
+    expect(previews.itemsFor(A)).toEqual([
+      { id: ids[3], uri: A, start: 5, end: 5 },
+    ]);
+  });
+
+  it('leaves another file untouched whatever happens in this one', () => {
+    const { previews } = setup();
+    const [a1, a2] = previews.add(A, [
+      { start: 0, end: 1 },
+      { start: 2, end: 3 },
+    ]);
+    previews.add(B, [{ start: 0, end: 1 }]);
+    const before = previews.itemsFor(B);
+
+    previews.dismiss(a1);
+    previews.accept(a2);
+    previews.add(A, [{ start: 0, end: 0 }]);
+    previews.dismissFile(A);
+
+    expect(previews.itemsFor(B)).toEqual(before);
+  });
+
+  it('moves an insert line up by the lines of removed previews above it', () => {
+    const removed = [
+      { id: 'x', uri: A, start: 1, end: 3 },
+      { id: 'y', uri: A, start: 10, end: 11 },
+    ];
+    expect(lineAfterRemoving(removed, 8)).toBe(5);
+    expect(lineAfterRemoving(removed, 2)).toBe(2);
+    expect(lineAfterRemoving([], 8)).toBe(8);
   });
 });

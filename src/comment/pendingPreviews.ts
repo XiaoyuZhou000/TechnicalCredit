@@ -16,7 +16,8 @@ export interface LineRange {
 export interface PendingResolution {
   readonly id: string;
   readonly uri: string;
-  readonly outcome: 'accepted' | 'dismissed';
+  /** `replaced`: a new preview in the same file took its place; the engineer didn't decide. */
+  readonly outcome: 'accepted' | 'dismissed' | 'replaced';
 }
 
 /** A file's number of pending previews changed; 0 means none are left. */
@@ -84,15 +85,18 @@ export class PendingPreviews {
     return { item, deleteLines: { start: item.start, end: item.end } };
   }
 
-  /** Removes every item of one file, for a new preview there; the caller deletes their lines. */
-  dismissFile(uri: string): readonly PendingItem[] {
+  /** Removes every item of one file; the caller deletes their lines. */
+  dismissFile(
+    uri: string,
+    outcome: 'dismissed' | 'replaced' = 'dismissed',
+  ): readonly PendingItem[] {
     const removed = this.items.filter((i) => i.uri === uri);
     if (removed.length === 0) {
       return removed;
     }
     this.items = this.items.filter((i) => i.uri !== uri);
     for (const item of removed) {
-      this.resolved({ id: item.id, uri, outcome: 'dismissed' });
+      this.resolved({ id: item.id, uri, outcome });
     }
     this.pendingChanged(uri);
     return removed;
@@ -140,4 +144,19 @@ export class PendingPreviews {
       }
     }
   }
+}
+
+/**
+ * Card 17: where an insert planned at `insertLine` lands once `removed` previews' lines are
+ * deleted: each removed preview wholly above it moves it up by its line count.
+ */
+export function lineAfterRemoving(
+  removed: readonly PendingItem[],
+  insertLine: number,
+): number {
+  return removed.reduce(
+    (line, item) =>
+      item.end < insertLine ? line - (item.end - item.start + 1) : line,
+    insertLine,
+  );
 }

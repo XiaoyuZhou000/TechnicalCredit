@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 
 import {
+  lineAfterRemoving,
   PendingPreviews,
   type LineRange,
   type PendingChange,
@@ -48,29 +49,33 @@ export class PendingAnnotation
   /**
    * Inserts all comment texts above the given line in a single edit, stacking them
    * in order. Each annotation gets its own Accept / Dismiss CodeLens. Returns their ids.
+   * Card 17: replaces only this file's earlier previews; other files' previews stay.
    */
   async previewAll(
     editor: vscode.TextEditor,
     texts: string[],
     insertLine: number,
   ): Promise<readonly string[]> {
-    await this.dismissAll();
+    const uri = editor.document.uri.toString();
+    const replaced = this.previews.dismissFile(uri, 'replaced');
+    await this.deleteLines(replaced);
+    const line = lineAfterRemoving(replaced, insertLine);
 
     await editor.edit((builder) => {
       builder.insert(
-        new vscode.Position(insertLine, 0),
+        new vscode.Position(line, 0),
         texts.map((t) => `${t}\n`).join(''),
       );
     });
 
     const ranges: LineRange[] = [];
-    let start = insertLine;
+    let start = line;
     for (const text of texts) {
       const count = text.split('\n').length;
       ranges.push({ start, end: start + count - 1 });
       start += count;
     }
-    const ids = this.previews.add(editor.document.uri.toString(), ranges);
+    const ids = this.previews.add(uri, ranges);
 
     this.refreshDecorations();
     this.changed.fire();
