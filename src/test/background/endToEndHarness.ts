@@ -295,6 +295,25 @@ export function startE2E(options: E2EOptions = {}) {
       hashes.forget(doc.fileUri);
       docs.delete(doc.name);
     },
+    /** Whether the cache holds a result for the document's current text and detector version. */
+    cached(doc: E2EDoc): boolean {
+      return assembly.cache.lookup(
+        {
+          workspaceId: W,
+          fileUri: doc.fileUri,
+          contentHash: sha256Hex(doc.getText()),
+          detectorId: assembly.detector.id,
+          detectorVersion: assembly.detector.version,
+        },
+        { recheck: true },
+      ).hit;
+    },
+    /** The file's latest detector outcome or cache answer, as the status page shows it. */
+    latest(doc: E2EDoc) {
+      return assembly.scheduler
+        .files()
+        .find((file) => file.fileUri === doc.fileUri)?.latest;
+    },
     /** What the hint layer would draw for the document now. */
     visible(doc: E2EDoc): readonly Suggestion[] {
       return assembly.suggestions.suggestionsFor({
