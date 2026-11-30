@@ -1,4 +1,9 @@
 import { formatIdentity } from '@/background/detector/versionTracker';
+import {
+  GATE_REASON_TEXT,
+  type LiveGateReason,
+  type LiveUsage,
+} from '@/background/live/liveController';
 import type { FileStatus } from '@/background/scheduler/scheduler';
 import type { StatusSnapshot } from '@/background/status/backgroundStatus';
 
@@ -50,6 +55,9 @@ function waitingCell(
   takenAt: number,
   time: (ms: number) => string,
 ): string {
+  if (file.interrupted !== undefined && file.pending === undefined) {
+    return 'interrupted · edit the file or run Retry';
+  }
   if (file.keptUntil !== undefined) {
     return escapeHtml(`closed · cooldown until ${time(file.keptUntil)}`);
   }
@@ -63,6 +71,9 @@ function waitingCell(
   if (file.waitingFor === 'slot') {
     return 'waiting for a free slot';
   }
+  if (file.waitingFor === 'live') {
+    return 'waiting for live analysis';
+  }
   // A passed deadline means the work now waits only for the running request to settle; showing
   // the old time would report a deadline that is no longer what it waits for (PR #12 review).
   if (file.active !== undefined && file.eligibleAt <= takenAt) {
@@ -75,6 +86,9 @@ function latestCell(file: FileStatus): string {
   const latest = file.latest;
   if (latest === undefined) {
     return '—';
+  }
+  if (latest.skipped === 'too-many-types') {
+    return escapeHtml(`too large for live analysis (v${latest.version})`);
   }
   if (latest.skipped !== undefined) {
     return escapeHtml(
@@ -112,6 +126,60 @@ function concurrencyLine(snapshot: StatusSnapshot): string {
   return `<p>${escapeHtml(`Running: ${running} / ${of}`)}</p>
 `;
 }
+
+/** Card 15: whether live calls may be made, and if not, why; then the key state and usage. */
+function liveLine(
+  snapshot: StatusSnapshot,
+  time: (ms: number) => string,
+): string {
+  const live = snapshot.live;
+  if (live === undefined) {
+    return '';
+  }
+  const { gate } = live;
+  let state = 'Live analysis: on';
+  if (!gate.open && gate.reason !== undefined) {
+    state = `Live analysis: waiting · ${GATE_REASON_TEXT[gate.reason]}`;
+    if (gate.reason === 'off') {
+      state = 'Live analysis: off';
+    } else if (gate.pausedUntil !== undefined) {
+      state += ` until ${time(gate.pausedUntil)}`;
+    } else if (gate.resetsAt !== undefined) {
+      state += ` until ${time(gate.resetsAt)}`;
+    }
+  }
+  const lines = [`<p class="live">${escapeHtml(state)}</p>`];
+  const advice = ADVICE[gate.reason ?? 'open'];
+  if (!gate.open && advice !== undefined) {
+    lines.push(`<p>${escapeHtml(advice)}</p>`);
+  }
+  const parts = [`API key: ${live.credential}`];
+  if (live.attempts !== undefined) {
+    parts.push(`Analyses in the last 24 h: ${usageText(live.attempts)}`);
+  }
+  if (live.requests !== undefined) {
+    parts.push(`Requests: ${usageText(live.requests)}`);
+  }
+  lines.push(`<p>${escapeHtml(parts.join(' · '))}</p>`);
+  return `${lines.join('\n')}\n`;
+}
+
+function usageText(usage: LiveUsage): string {
+  const reserved = usage.reserved > 0 ? ` (${usage.reserved} reserved)` : '';
+  return `${usage.used} / ${usage.limit.toLocaleString('en-US')}${reserved}`;
+}
+
+/** Card 15: what the engineer can do about a closed gate, where there is something to do. */
+const ADVICE: Partial<Record<LiveGateReason | 'open', string>> = {
+  'credential-invalid':
+    'The API key was rejected. Fix ANTHROPIC_API_KEY in .env and run "Technical Credit: Retry Live Background Analysis", or set technicalcredit.background.detector to "mock" to keep using the mock detector.',
+  'credential-missing':
+    'No API key is configured. Add ANTHROPIC_API_KEY to .env and run "Technical Credit: Retry Live Background Analysis", or set technicalcredit.background.detector to "mock".',
+  'allowance-exhausted':
+    'The account\'s credit or allowance is used up. Once it is topped up, run "Technical Credit: Retry Live Background Analysis" (this may trigger billed analysis).',
+  'quota-unavailable':
+    'The shared usage record could not be read or saved, so no paid call is made. It is checked again every 30 s, or run "Technical Credit: Retry Live Background Analysis".',
+};
 
 function row(
   file: FileStatus,
@@ -175,12 +243,13 @@ th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--vsco
 .uri { opacity: 0.7; font-size: 0.85em; }
 .empty { opacity: 0.8; }
 .change { font-weight: bold; }
+.live { font-weight: bold; }
 </style>
 </head>
 <body>
 <h1>Background status</h1>
 <p><span class="label">${escapeHtml(snapshot.label)}</span> ${escapeHtml(snapshot.detector)} · updated ${escapeHtml(time(snapshot.takenAt))}</p>
-${versionChangeLine(snapshot, time)}${concurrencyLine(snapshot)}<dl>
+${versionChangeLine(snapshot, time)}${liveLine(snapshot, time)}${concurrencyLine(snapshot)}<dl>
 ${counters.map(([name, value]) => `<dt>${escapeHtml(name)}</dt>\n<dd>${value}</dd>`).join('\n')}
 </dl>
 ${body}

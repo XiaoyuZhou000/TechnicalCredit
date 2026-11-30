@@ -4,6 +4,7 @@ import type {
   DetectorVersionTracker,
   VersionChange,
 } from '@/background/detector/versionTracker';
+import type { LiveStatus } from '@/background/live/liveController';
 import type { Clock } from '@/background/scheduler/clock';
 import type { FileStatus, Scheduler } from '@/background/scheduler/scheduler';
 
@@ -31,6 +32,8 @@ export interface StatusSnapshot {
   /** Background calls running now, and the limit on them; `limit: 0` means no limit (card 11). */
   readonly concurrency: { readonly running: number; readonly limit: number };
   readonly files: readonly FileStatus[];
+  /** Card 15: the live-call gate, key state and usage; only while the real detector is in use. */
+  readonly live?: LiveStatus;
   /**
    * The earliest future time this snapshot would change with no scheduler event: a waiting
    * file's eligible time, or a kept record's expiry. A page refreshes then instead of polling.
@@ -58,6 +61,14 @@ export interface BackgroundStatusOptions {
   readonly tracker: Pick<DetectorVersionTracker, 'lastChange' | 'onChange'>;
   /** The scheduler's `maxConcurrent`, shown next to the running count. */
   readonly limit: number;
+  /**
+   * Card 15: the live controller's status, `undefined` while the mock is in use, and its change
+   * notifications (enable, disable, key, pause, limit).
+   */
+  readonly live?: {
+    readonly status: () => LiveStatus | undefined;
+    readonly onChange: (listener: () => void) => () => void;
+  };
 }
 
 /** Composes the scheduler and cache into snapshots for card 09's status page. Vscode-free. */
@@ -72,8 +83,10 @@ export class BackgroundStatus implements StatusSource {
     const files = scheduler.files();
     const stats = scheduler.stats();
     const cached = cache.stats();
+    const live = this.options.live?.status();
     const nextChangeAt = files
       .flatMap((file) => [file.eligibleAt, file.keptUntil])
+      .concat([live?.gate.pausedUntil, live?.gate.resetsAt])
       .filter((t): t is number => t !== undefined && t > takenAt)
       .reduce<number | undefined>(
         (earliest, t) =>
@@ -98,6 +111,7 @@ export class BackgroundStatus implements StatusSource {
       }),
       concurrency: Object.freeze({ running: scheduler.running(), limit }),
       files,
+      ...(live !== undefined && { live }),
       ...(nextChangeAt !== undefined && { nextChangeAt }),
     });
   }
@@ -105,9 +119,11 @@ export class BackgroundStatus implements StatusSource {
   subscribe(listener: () => void): () => void {
     const fromScheduler = this.options.scheduler.onChange(listener);
     const fromTracker = this.options.tracker.onChange(listener);
+    const fromLive = this.options.live?.onChange(listener);
     return () => {
       fromScheduler();
       fromTracker();
+      fromLive?.();
     };
   }
 }

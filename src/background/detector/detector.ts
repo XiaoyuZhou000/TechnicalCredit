@@ -36,19 +36,32 @@ export interface DetectorOutput {
 
 /**
  * Why a detector deliberately made no call for a snapshot (card 14): the parse reported syntax
- * errors, or live calls are not permitted.
+ * errors, or live calls are not permitted. Card 15 adds `too-many-types`: the file has more
+ * top-level types than one live analysis may cover.
  */
-export type SkipReason = 'syntax-errors' | 'live-disabled';
+export type SkipReason = 'syntax-errors' | 'live-disabled' | 'too-many-types';
 
 export type DetectorFailure =
-  | { readonly kind: 'timeout' }
-  | { readonly kind: 'cancelled' }
-  | { readonly kind: 'failed'; readonly message: string }
+  | { readonly kind: 'timeout'; readonly gateClosed?: true }
+  | { readonly kind: 'cancelled'; readonly gateClosed?: true }
+  | {
+      readonly kind: 'failed';
+      readonly message: string;
+      readonly gateClosed?: true;
+    }
   /**
    * Card 14: no call was made for this snapshot, on purpose. Never cacheable, and not a
    * completion: the scheduler starts no cooldown for it.
    */
   | { readonly kind: 'skipped'; readonly reason: SkipReason };
+
+/**
+ * Card 15: set on a failure when the live-call gate closed while the analysis ran (it was
+ * disabled, the key was rejected, a rate limit or an exhausted allowance stopped it, or its usage
+ * couldn't be recorded). The scheduler keeps the content and retries it once when the gate
+ * reopens. Such a failure is still never cached.
+ */
+export type GateClosedFailure = Extract<DetectorFailure, { gateClosed?: true }>;
 
 /** What an aborted signal maps to: never `failed` or `skipped`. */
 export type AbortFailure =

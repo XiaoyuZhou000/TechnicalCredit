@@ -1,3 +1,4 @@
+import * as path from 'path';
 import { performance } from 'perf_hooks';
 import * as vscode from 'vscode';
 
@@ -5,7 +6,6 @@ import { ResultCache, sha256Hex } from '@/background/cache/resultCache';
 import {
   BackgroundDetector,
   type DetectorMode,
-  type LiveCallGate,
 } from '@/background/detector/backgroundDetector';
 import {
   DEFAULT_MOCK_VERSION,
@@ -19,6 +19,16 @@ import {
   createLoggingSink,
   describeSinkError,
 } from '@/background/events/loggingSink';
+import {
+  GATE_REASON_TEXT,
+  LiveController,
+  MAX_LIVE_TYPES,
+  modeAdmission,
+  RESERVE_PER_ANALYSIS,
+  type LiveGateReason,
+} from '@/background/live/liveController';
+import { FileQuotaStore } from '@/background/live/fileQuotaStore';
+import { QuotaLedger } from '@/background/live/quotaLedger';
 import type { Clock } from '@/background/scheduler/clock';
 import {
   DEFAULT_COOLDOWN_MS,
@@ -30,7 +40,12 @@ import { RequestTimeline } from '@/background/scheduler/timeline';
 import { BackgroundStatus } from '@/background/status/backgroundStatus';
 import { BackgroundStatusPanel } from '@/background/status/statusPanel';
 import { findAdrs, type AdrSummary } from '@/context/findAdrs';
-import { callClaude } from '@/utils/claude';
+import {
+  callClaude,
+  credentialPresent,
+  reloadCredential,
+} from '@/utils/claude';
+import { classifyClaudeError } from '@/utils/claudeErrors';
 
 /** The one place real time is bound; core modules only ever see a `Clock`. */
 const realClock: Clock = {
@@ -47,14 +62,10 @@ const DETECTOR_SETTING = 'detector';
 const DEFAULT_MODE: DetectorMode = 'mock';
 
 /**
- * Card 14: live background calls wait for card 15's enablement, credential and usage limits.
- * Until then real mode is wired but inert: every real-mode call is skipped, and no Claude call
- * is made. Card 15 replaces this gate.
+ * Card 15: the engineer's per-workspace choice to allow paid background calls. Kept in the
+ * extension's own `workspaceState`, never in settings, so a repository can't switch it on.
  */
-const LIVE_CALLS: LiveCallGate = {
-  permitted: false,
-  reason: 'live background analysis waits for card 15',
-};
+const LIVE_ENABLED_KEY = 'technicalCredit.liveAnalysis.enabled';
 
 /** The mock's version from settings (card 11), or why the value can't be used. */
 function readMockVersion():
@@ -168,29 +179,77 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
       `${configuredMode.reason}; using ${DEFAULT_MODE}`,
     );
   }
+  // Card 15: the live-call gate. Off until the engineer enables it for this workspace.
+  const live = new LiveController({
+    clock: realClock,
+    enabled: () =>
+      context.workspaceState.get<unknown>(LIVE_ENABLED_KEY) === true,
+    trusted: () => vscode.workspace.isTrusted,
+    credentialPresent,
+    // One locked file in the extension's global storage, which every window of this user on
+    // this machine shares, so admission is atomic across windows and survives restarts.
+    ledger: new QuotaLedger({
+      store: new FileQuotaStore({
+        file: path.join(context.globalStorageUri.fsPath, 'live-quota.json'),
+        clock: realClock,
+      }),
+      windowId: vscode.env.sessionId,
+      clock: realClock,
+      reservePerAnalysis: RESERVE_PER_ANALYSIS,
+    }),
+  });
   // Card 14: the same detection core as the manual command. Its client is bound only here.
+  // Card 15: no SDK retries, so every billed request passes the controller, which counts it and
+  // reacts to provider errors classified outside the core.
   const adrs = createAdrReader();
   const real = new RealDetector({
-    client: (systemPrompt, userMessage, signal) =>
-      callClaude(systemPrompt, userMessage, signal),
+    client: live.wrap((systemPrompt, userMessage, signal) =>
+      callClaude(systemPrompt, userMessage, signal, undefined, {
+        maxRetries: 0,
+      }).catch((error: unknown) => {
+        throw classifyClaudeError(error) ?? error;
+      }),
+    ),
     adrsFor: () => adrs.read(),
     clock: realClock,
     fileNameOf: (fileUri) => vscode.Uri.parse(fileUri).fsPath,
+    maxTypes: MAX_LIVE_TYPES,
   });
   const detector = new BackgroundDetector({
     mock,
     real,
     mode: 'mode' in configuredMode ? configuredMode.mode : DEFAULT_MODE,
-    liveCalls: () => LIVE_CALLS,
+    liveCalls: () => {
+      const gate = live.gate();
+      return gate.open || gate.reason === undefined
+        ? { permitted: true }
+        : { permitted: false, reason: GATE_REASON_TEXT[gate.reason] };
+    },
+    liveSession: () => live.begin(),
   });
+  // Logs the gate whenever real mode is selected or the gate's state changes in real mode.
+  let loggedGate: LiveGateReason | 'open' | undefined;
   const logGate = (): void => {
-    if (detector.mode === 'real' && !LIVE_CALLS.permitted) {
-      log(
-        `${new Date(realClock.now()).toISOString()} real detector selected; no Claude call is made: ${LIVE_CALLS.reason}`,
-      );
+    if (detector.mode !== 'real') {
+      loggedGate = undefined;
+      return;
     }
+    const gate = live.gate();
+    const state = gate.reason ?? 'open';
+    if (state === loggedGate) {
+      return;
+    }
+    loggedGate = state;
+    log(
+      `${new Date(realClock.now()).toISOString()} ${
+        gate.reason === undefined
+          ? 'live analysis open'
+          : `live analysis waiting: ${GATE_REASON_TEXT[gate.reason]}`
+      }`,
+    );
   };
   logGate();
+  const liveLog = live.onChange(logGate);
   // Card 15A: one `timing` line per request or cache hit. Durations use the monotonic clock,
   // so a wall-clock jump can't distort them; the line keeps the channel's ISO prefix.
   const timeline = new RequestTimeline({
@@ -209,6 +268,7 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
     cooldownMs: DEFAULT_COOLDOWN_MS,
     maxConcurrent: DEFAULT_MAX_CONCURRENT,
     observer: timeline,
+    admission: modeAdmission({ detector, controller: live }),
   });
   // Compared before the startup scan, so the change is known when its count is logged. Only
   // the settings listener below can announce a change, and it exists only once the monitor does.
@@ -273,12 +333,67 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
       label: () => detector.label,
       tracker,
       limit: DEFAULT_MAX_CONCURRENT,
+      live: {
+        status: () => (detector.mode === 'real' ? live.status() : undefined),
+        onChange: (listener) => {
+          const fromLive = live.onChange(listener);
+          const fromMode = detector.onVersionChange(() => listener());
+          return () => {
+            fromLive();
+            fromMode();
+          };
+        },
+      },
     }),
     realClock,
   );
   const showStatus = vscode.commands.registerCommand(
     'technicalcredit.showBackgroundStatus',
     () => statusPanel.show(),
+  );
+  // Card 15: the only ways to switch paid background calls on or off for this workspace.
+  const enableLive = vscode.commands.registerCommand(
+    'technicalcredit.enableLiveAnalysis',
+    async () => {
+      // In memory first, so it takes effect at once; then saved for this workspace.
+      live.enable();
+      // An explicit action: content interrupted twice gets one more retry.
+      scheduler.requeueInterrupted();
+      await context.workspaceState.update(LIVE_ENABLED_KEY, true);
+      void vscode.window.showInformationMessage(
+        'Technical Credit: live background analysis is on for this workspace. Waiting files may now be analysed, which is billed.',
+      );
+    },
+  );
+  const disableLive = vscode.commands.registerCommand(
+    'technicalcredit.disableLiveAnalysis',
+    async () => {
+      // Synchronously, before anything is awaited: close the gate in memory, mark running work
+      // interrupted, and cancel the analyses that started in real mode (never cached; their
+      // content is kept for one retry when live analysis is enabled again). Then save it.
+      live.disable();
+      detector.cancelLive();
+      await context.workspaceState.update(LIVE_ENABLED_KEY, false);
+      void vscode.window.showInformationMessage(
+        'Technical Credit: live background analysis is off for this workspace.',
+      );
+    },
+  );
+  // After fixing a key or the account: reload the key, clear a rejected-key or exhausted state,
+  // re-check the usage record, and let waiting work go on. That work may be billed.
+  const retryLive = vscode.commands.registerCommand(
+    'technicalcredit.retryLiveAnalysis',
+    () => {
+      reloadCredential();
+      live.retry();
+      scheduler.requeueInterrupted();
+      void vscode.window.showInformationMessage(
+        'Technical Credit: retrying live background analysis. Waiting files may now be analysed, which is billed.',
+      );
+    },
+  );
+  const trustGranted = vscode.workspace.onDidGrantWorkspaceTrust(() =>
+    live.changed(),
   );
 
   // Stop the events first, then the page, and the channel last, so nothing logs to a closed
@@ -287,9 +402,15 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
     monitor,
     versionSetting,
     showStatus,
+    enableLive,
+    disableLive,
+    retryLive,
+    trustGranted,
     statusPanel,
     tracker,
     scheduler,
+    { dispose: liveLog },
+    live,
     { dispose: () => detector.dispose() },
     adrs,
     channel,

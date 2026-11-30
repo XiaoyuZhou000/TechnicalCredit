@@ -109,6 +109,9 @@ function setup(
 
 const signal = (): AbortSignal => new AbortController().signal;
 
+const settle = (): Promise<void> =>
+  new Promise((resolve) => setImmediate(resolve));
+
 describe('BackgroundDetector identity (US3)', () => {
   test('has one stable id, and a version naming the detector in use', () => {
     const { detector } = setup();
@@ -385,5 +388,121 @@ describe('switching through the scheduler and version tracker (US3-4, FR-013)', 
       ),
     ).toBe(true);
     scheduler.dispose();
+  });
+});
+
+describe('live sessions around real-mode analyses (card 15)', () => {
+  function withSession(
+    mode: DetectorMode,
+    options: {
+      gate?: () => LiveCallGate;
+      admit?: boolean;
+      interrupted?: () => boolean;
+    } = {},
+  ) {
+    const timers = createFakeTimers();
+    const mock = new MockDetector({ timers, delayMs: 0 });
+    const real = new ScriptedReal();
+    const events: string[] = [];
+    const detector = new BackgroundDetector({
+      mock,
+      real,
+      mode,
+      liveCalls: options.gate ?? (() => OPEN),
+      liveSession: () => {
+        events.push('begin');
+        if (options.admit === false) {
+          return Promise.resolve(undefined);
+        }
+        return Promise.resolve({
+          run: <T>(work: () => Promise<T>) => {
+            events.push('run');
+            return work();
+          },
+          interrupted: options.interrupted ?? (() => false),
+          end: () => {
+            events.push('end');
+          },
+        });
+      },
+    });
+    return { detector, real, events, mock };
+  }
+
+  it('runs a real analysis inside its session and ends it after', async () => {
+    const { detector, real, events } = withSession('real');
+    real.holdCalls = true;
+    const call = detector.analyse(INPUT, signal());
+    await settle();
+    expect(events).toEqual(['begin', 'run']);
+    real.release();
+    await call;
+    expect(events).toEqual(['begin', 'run', 'end']);
+  });
+
+  it('skips as live-disabled, with no call, when the session is refused', async () => {
+    const { detector, real, events } = withSession('real', { admit: false });
+    expect(await detector.analyse(INPUT, signal())).toEqual({
+      ok: false,
+      failure: { kind: 'skipped', reason: 'live-disabled' },
+    });
+    expect(real.inputs).toHaveLength(0);
+    expect(events).toEqual(['begin']);
+  });
+
+  it('marks a failure gateClosed when the gate closed during the analysis', async () => {
+    const { detector, real } = withSession('real', { interrupted: () => true });
+    jest.spyOn(real, 'analyse').mockResolvedValue({
+      ok: false,
+      failure: { kind: 'failed', message: 'x' },
+    });
+    expect(await detector.analyse(INPUT, signal())).toEqual({
+      ok: false,
+      failure: { kind: 'failed', message: 'x', gateClosed: true },
+    });
+  });
+
+  it('leaves an ordinary failure, and a success, unmarked', async () => {
+    const plain = withSession('real');
+    jest.spyOn(plain.real, 'analyse').mockResolvedValue({
+      ok: false,
+      failure: { kind: 'failed', message: 'x' },
+    });
+    expect(await plain.detector.analyse(INPUT, signal())).toEqual({
+      ok: false,
+      failure: { kind: 'failed', message: 'x' },
+    });
+    const interrupted = withSession('real', { interrupted: () => true });
+    expect((await interrupted.detector.analyse(INPUT, signal())).ok).toBe(true);
+  });
+
+  it('cancelLive aborts running real analyses, and ends their sessions', async () => {
+    const { detector, real, events } = withSession('real');
+    const seen: AbortSignal[] = [];
+    jest.spyOn(real as Detector, 'analyse').mockImplementation(
+      (_input: DetectorInput, abort: AbortSignal) =>
+        new Promise((resolve) => {
+          seen.push(abort);
+          abort.addEventListener('abort', () =>
+            resolve({ ok: false, failure: { kind: 'cancelled' } }),
+          );
+        }),
+    );
+    const call = detector.analyse(INPUT, signal());
+    await settle();
+    detector.cancelLive();
+    expect((await call).ok).toBe(false);
+    expect(seen[0].aborted).toBe(true);
+    expect(events).toEqual(['begin', 'run', 'end']);
+  });
+
+  it('opens no session at a closed gate, or in mock mode', async () => {
+    const closed = withSession('real', { gate: () => CLOSED });
+    await closed.detector.analyse(INPUT, signal());
+    expect(closed.events).toEqual([]);
+
+    const mockMode = withSession('mock');
+    await mockMode.detector.analyse(INPUT, signal());
+    expect(mockMode.events).toEqual([]);
   });
 });

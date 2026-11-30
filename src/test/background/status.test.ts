@@ -11,7 +11,8 @@ import {
 } from '@/background/detector/detector';
 import type { VersionChange } from '@/background/detector/versionTracker';
 import type { FileSnapshot } from '@/background/events/fileEvents';
-import { Scheduler } from '@/background/scheduler/scheduler';
+import type { LiveStatus } from '@/background/live/liveController';
+import { Scheduler, type Admission } from '@/background/scheduler/scheduler';
 import { BackgroundStatus } from '@/background/status/backgroundStatus';
 import { StatusFeed } from '@/background/status/statusFeed';
 import { renderStatusHtml } from '@/background/status/statusView';
@@ -919,5 +920,212 @@ describe('detector version change and call limit on the status page (card 11 US5
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;x&lt;/script&gt;');
     expect(html).toContain('1 file scheduled');
+  });
+});
+
+describe('live analysis on the status page (card 15)', () => {
+  const time = (ms: number): string => `t+${ms}`;
+
+  function liveStatus(
+    live: LiveStatus | undefined,
+    admission?: Admission,
+  ): { status: BackgroundStatus; scheduler: Scheduler } {
+    const clock = createFakeTimers();
+    const detector = new ScriptedDetector();
+    const cache = new ResultCache({
+      store: createMemoryCacheStore(),
+      now: () => clock.now(),
+    });
+    const scheduler = new Scheduler({
+      inner: { submit: () => undefined, closed: () => undefined },
+      detector,
+      cache,
+      hash: sha256Hex,
+      log: () => undefined,
+      clock,
+      quietMs: 0,
+      cooldownMs: 0,
+      ...(admission !== undefined && { admission }),
+    });
+    const status = new BackgroundStatus({
+      scheduler,
+      cache,
+      clock,
+      detector,
+      label: () => 'Claude detector',
+      tracker: STILL_TRACKER,
+      limit: 2,
+      live: { status: () => live, onChange: () => () => undefined },
+    });
+    return { status, scheduler };
+  }
+
+  const render = (status: BackgroundStatus): string =>
+    renderStatusHtml(status.snapshot(), { nonce: 'N', formatTime: time });
+
+  const base: LiveStatus = {
+    enabled: false,
+    gate: { open: false, reason: 'off' },
+    credential: 'present',
+    attempts: { used: 0, reserved: 0, limit: 400 },
+    requests: { used: 0, reserved: 0, limit: 3_200 },
+  };
+
+  it('shows no live section while the mock is in use', () => {
+    const { status } = liveStatus(undefined);
+    expect(status.snapshot().live).toBeUndefined();
+    expect(render(status)).not.toContain('Live analysis');
+  });
+
+  it('says live analysis is off, with the key state and usage', () => {
+    const html = render(liveStatus(base).status);
+    expect(html).toContain('Live analysis: off');
+    expect(html).toContain(
+      'API key: present · Analyses in the last 24 h: 0 / 400 · Requests: 0 / 3,200',
+    );
+  });
+
+  it('names the reason and the time a pause or limit ends', () => {
+    expect(
+      render(
+        liveStatus({
+          ...base,
+          enabled: true,
+          gate: { open: false, reason: 'paused', pausedUntil: 30_000 },
+        }).status,
+      ),
+    ).toContain('Live analysis: waiting · rate limited until t+30000');
+    expect(
+      render(
+        liveStatus({
+          ...base,
+          enabled: true,
+          attempts: { used: 399, reserved: 1, limit: 400 },
+          gate: { open: false, reason: 'limit', resetsAt: 90_000 },
+        }).status,
+      ),
+    ).toContain('usage limit reached until t+90000');
+  });
+
+  it('shows reserved usage next to what is used', () => {
+    const html = render(
+      liveStatus({
+        ...base,
+        enabled: true,
+        gate: { open: true },
+        attempts: { used: 3, reserved: 2, limit: 400 },
+        requests: { used: 24, reserved: 96, limit: 3_200 },
+      }).status,
+    );
+    expect(html).toContain(
+      'Analyses in the last 24 h: 3 / 400 (2 reserved) · Requests: 24 / 3,200 (96 reserved)',
+    );
+  });
+
+  it('tells the engineer what to do about a rejected key, including the mock detector', () => {
+    const html = render(
+      liveStatus({
+        ...base,
+        enabled: true,
+        credential: 'invalid',
+        gate: { open: false, reason: 'credential-invalid' },
+      }).status,
+    );
+    expect(html).toContain('Live analysis: waiting · API key rejected');
+    expect(html).toContain('The API key was rejected.');
+    expect(html).toContain('Retry Live Background Analysis');
+    expect(html).toContain(
+      'technicalcredit.background.detector to &quot;mock&quot;',
+    );
+  });
+
+  it('explains an unavailable usage record and that no paid call is made', () => {
+    const html = render(
+      liveStatus({
+        ...base,
+        enabled: true,
+        gate: { open: false, reason: 'quota-unavailable' },
+      }).status,
+    );
+    expect(html).toContain('Live analysis: waiting · usage record unavailable');
+    expect(html).toContain('so no paid call is made');
+  });
+
+  it('says an exhausted allowance waits for the engineer, with no end time', () => {
+    const html = render(
+      liveStatus({
+        ...base,
+        enabled: true,
+        gate: { open: false, reason: 'allowance-exhausted' },
+      }).status,
+    );
+    expect(html).toContain('Live analysis: waiting · allowance exhausted</p>');
+  });
+
+  it('shows a file over the type cap as too large for live analysis', () => {
+    const { status, scheduler } = liveStatus(base);
+    scheduler.submit(snapshot(A_URI, 'class A {}'));
+    // The row as it reads once the real detector skipped the file for having too many types.
+    const html = renderStatusHtml(
+      {
+        ...status.snapshot(),
+        files: [
+          {
+            ...status.snapshot().files[0],
+            latest: {
+              source: 'detector',
+              ok: false,
+              skipped: 'too-many-types',
+              version: 1,
+              current: true,
+              at: 0,
+            },
+          },
+        ],
+      },
+      { nonce: 'N', formatTime: time },
+    );
+    expect(html).toContain('too large for live analysis (v1)');
+  });
+
+  it('shows interrupted content as waiting for an edit or Retry', () => {
+    const { status, scheduler } = liveStatus(base);
+    scheduler.submit(snapshot(A_URI, 'class A {}'));
+    const row = status.snapshot().files[0];
+    const html = renderStatusHtml(
+      {
+        ...status.snapshot(),
+        files: [
+          {
+            ...row,
+            pending: undefined,
+            waitingFor: undefined,
+            interrupted: { version: 1, contentHash: 'a'.repeat(64) },
+          },
+        ],
+      },
+      { nonce: 'N', formatTime: time },
+    );
+    expect(html).toContain('interrupted · edit the file or run Retry');
+  });
+
+  it('refreshes at the end of a pause with no event', () => {
+    const { status } = liveStatus({
+      ...base,
+      enabled: true,
+      gate: { open: false, reason: 'paused', pausedUntil: 30_000 },
+    });
+    expect(status.snapshot().nextChangeAt).toBe(30_000);
+  });
+
+  it('shows a file held for the gate as waiting, never as analysed', () => {
+    const { status, scheduler } = liveStatus(base, {
+      refusal: () => 'live analysis off',
+      onChange: () => () => undefined,
+    });
+    scheduler.submit(snapshot(A_URI, 'class A {}'));
+    const html = render(status);
+    expect(html).toContain('waiting for live analysis');
+    expect(status.snapshot().session.analyses).toBe(0);
   });
 });

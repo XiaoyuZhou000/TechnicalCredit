@@ -62,6 +62,18 @@ function concurrencyOption(value: number): number {
   return value;
 }
 
+/**
+ * Card 15: whether a detector call may take a free slot now. The scheduler asks it right before
+ * starting a call, after the cache lookup, so a cache answer never waits for it. Refused work
+ * waits in the slot queue with no timer, and the queue drains again whenever `onChange` fires.
+ */
+export interface Admission {
+  /** `undefined` admits; otherwise a short reason, logged as `waiting for live (<reason>)`. */
+  refusal(): string | undefined;
+  /** Returns the unsubscribe. */
+  onChange(listener: () => void): () => void;
+}
+
 export interface SchedulerOptions {
   /** Card 02's logging sink; always called first, so its lines stay unchanged. */
   readonly inner: SnapshotSink;
@@ -85,6 +97,8 @@ export interface SchedulerOptions {
    * their results ignored, so no decision depends on it.
    */
   readonly observer?: SchedulerObserver;
+  /** Card 15: asked before each call takes a slot; absent means every call is admitted. */
+  readonly admission?: Admission;
 }
 
 /** Never carries file text, so it is safe to log or keep. */
@@ -123,14 +137,23 @@ export interface FileStateView {
   readonly eligibleAt?: number;
   /**
    * While work is pending: which of the two deadlines sets `eligibleAt`, or `'slot'` when both
-   * have passed and the work waits for a free call slot (card 11).
+   * have passed and the work waits for a free call slot (card 11), or `'live'` when a slot is
+   * free but the admission check refuses the call (card 15).
    */
-  readonly waitingFor?: 'quiet' | 'cooldown' | 'slot';
+  readonly waitingFor?: 'quiet' | 'cooldown' | 'slot' | 'live';
   /**
    * `false` after close: while the closed file's request still runs, or (card 07) while its
    * cooldown does, so a reopen still waits for it. Closed files never receive results.
    */
   readonly open: boolean;
+  /**
+   * Card 15: content whose live analysis was interrupted on its one retry, kept until a new edit
+   * or an explicit Enable or Retry.
+   */
+  readonly interrupted?: {
+    readonly version: number;
+    readonly contentHash: string;
+  };
   readonly lastSettledAt?: number;
 }
 
@@ -164,6 +187,8 @@ export interface SchedulerStats {
   readonly pendingDropped: number;
   /** Due work that missed the cache and queued for a free call slot (card 11). */
   readonly slotWaits: number;
+  /** Due work that missed the cache and queued because the admission check refused it (card 15). */
+  readonly liveWaits: number;
 }
 
 /**
@@ -206,6 +231,8 @@ interface LastOutcome {
 
 interface ActiveRequest {
   readonly n: number;
+  /** Card 15: this run is the one retry after the live gate interrupted the content. */
+  readonly liveRetry?: boolean;
   readonly snapshot: FileSnapshot;
   readonly contentHash: string;
   readonly detectorVersion: string;
@@ -213,6 +240,8 @@ interface ActiveRequest {
 }
 
 interface PendingSnapshot {
+  /** Card 15: kept after the live gate interrupted it; its next run is its one retry. */
+  readonly liveRetry?: boolean;
   readonly snapshot: FileSnapshot;
   readonly contentHash: string;
   /** Detector version when it was observed: the same content under another version is new work. */
@@ -245,6 +274,11 @@ interface FileState {
   lastOutcome?: LastOutcome;
   /** Only in the slot queue: due, missed the cache, waiting for a free call slot (card 11). */
   slotWait?: SlotWait;
+  /**
+   * Card 15: content whose live analysis was interrupted again on its one retry. Kept, not
+   * queued, until a new edit or an explicit Enable or Retry (`requeueInterrupted`).
+   */
+  interrupted?: PendingSnapshot;
 }
 
 /** Why a file is in the slot queue, carried to the check made when a slot frees (card 11). */
@@ -276,7 +310,7 @@ function describeOutcome(result: DetectorResult): string {
     case 'failed':
       return `failed: ${failure.message}`;
     case 'skipped':
-      return `skipped: ${failure.reason.replace('-', ' ')}`;
+      return `skipped: ${failure.reason.split('-').join(' ')}`;
     case 'timeout':
     case 'cancelled':
       return failure.kind;
@@ -324,6 +358,8 @@ export class Scheduler implements SnapshotSink {
   private readonly maxConcurrent: number;
   private readonly onSettled?: (event: SettledRequest) => void;
   private readonly observer?: SchedulerObserver;
+  private readonly admission?: Admission;
+  private readonly stopAdmission?: () => void;
   private readonly states = new Map<string, FileState>();
   private readonly listeners = new Set<() => void>();
   private notifyQueued = false;
@@ -337,6 +373,7 @@ export class Scheduler implements SnapshotSink {
     pendingCleared: 0,
     pendingDropped: 0,
     slotWaits: 0,
+    liveWaits: 0,
   };
   private runningCount = 0;
   /** Files whose due work waits for a free slot, oldest first (card 11). */
@@ -365,6 +402,12 @@ export class Scheduler implements SnapshotSink {
     );
     this.onSettled = options.onSettled;
     this.observer = options.observer;
+    this.admission = options.admission;
+    this.stopAdmission = this.admission?.onChange(() => {
+      if (!this.disposed) {
+        this.drain();
+      }
+    });
   }
 
   submit(snapshot: FileSnapshot): void {
@@ -400,6 +443,8 @@ export class Scheduler implements SnapshotSink {
       this.states.set(key, state);
     } else {
       state.latestHash = contentHash;
+      // New content supersedes anything kept from an interrupted run.
+      state.interrupted = undefined;
       state.latestDetectorVersion = detectorVersion;
       state.lastChangeAt = snapshot.observedAt;
       state.open = true;
@@ -438,6 +483,7 @@ export class Scheduler implements SnapshotSink {
     }
     this.dequeue(state);
     this.cancelWakeup(state);
+    state.interrupted = undefined;
     state.open = false;
     // An active request is left to finish: a success is still worth caching for a reopen.
     this.forgetIfClosed(state);
@@ -447,6 +493,7 @@ export class Scheduler implements SnapshotSink {
 
   dispose(): void {
     this.disposed = true;
+    this.stopAdmission?.();
     this.listeners.clear();
     for (const state of this.states.values()) {
       this.cancelWakeup(state);
@@ -455,6 +502,32 @@ export class Scheduler implements SnapshotSink {
     this.states.clear();
     this.slotQueue = [];
     this.runningCount = 0;
+  }
+
+  /**
+   * Card 15: an explicit engineer action (Enable or Retry live analysis) re-arms every open file
+   * whose live analysis was interrupted twice: its kept content gets one more retry, through the
+   * usual quiet period, cooldown, cache and admission. A new edit does the same on its own.
+   */
+  requeueInterrupted(): void {
+    if (this.disposed) {
+      return;
+    }
+    for (const state of this.states.values()) {
+      const kept = state.interrupted;
+      if (
+        kept === undefined ||
+        !state.open ||
+        state.active !== undefined ||
+        state.pending !== undefined
+      ) {
+        continue;
+      }
+      state.interrupted = undefined;
+      state.pending = { ...kept, liveRetry: true };
+      this.line(`pending re-armed (retry live) ${this.suffix(kept)}`);
+      this.advance(state);
+    }
   }
 
   fileState(workspaceId: string, fileUri: string): FileStateView | undefined {
@@ -551,9 +624,17 @@ export class Scheduler implements SnapshotSink {
       ...(pending && {
         eligibleAt: this.eligibleAt(state),
         waitingFor:
-          state.slotWait !== undefined ? 'slot' : this.waitingFor(state),
+          state.slotWait !== undefined
+            ? this.queueReason()
+            : this.waitingFor(state),
       }),
       open: state.open,
+      ...(state.interrupted && {
+        interrupted: Object.freeze({
+          version: state.interrupted.snapshot.version,
+          contentHash: state.interrupted.contentHash,
+        }),
+      }),
       ...(state.lastSettledAt !== undefined && {
         lastSettledAt: state.lastSettledAt,
       }),
@@ -1001,11 +1082,13 @@ export class Scheduler implements SnapshotSink {
       this.dequeue(state);
       return false;
     }
+    const refusal = this.hasSlot() ? this.refusal() : undefined;
     if (
       !this.hasSlot() ||
+      refusal !== undefined ||
       (fromQueue === undefined && this.slotQueue.length > 0)
     ) {
-      this.enqueue(state, item);
+      this.enqueue(state, item, refusal);
       return false;
     }
     this.start(state, item);
@@ -1016,8 +1099,25 @@ export class Scheduler implements SnapshotSink {
     return this.maxConcurrent === 0 || this.runningCount < this.maxConcurrent;
   }
 
-  /** Keeps the work pending with no timer; a still-due replacement keeps its place. */
-  private enqueue(state: FileState, item: PendingSnapshot): void {
+  /** Card 15: why the admission check refuses a call now, if it does. */
+  private refusal(): string | undefined {
+    return this.admission?.refusal();
+  }
+
+  /** What queued work waits for: a free slot, or (card 15) the admission check. */
+  private queueReason(): 'slot' | 'live' {
+    return this.hasSlot() && this.refusal() !== undefined ? 'live' : 'slot';
+  }
+
+  /**
+   * Keeps the work pending with no timer; a still-due replacement keeps its place. `refusal` is
+   * set when a slot was free but the admission check refused the call (card 15).
+   */
+  private enqueue(
+    state: FileState,
+    item: PendingSnapshot,
+    refusal?: string,
+  ): void {
     state.pending = item;
     this.cancelWakeup(state);
     const missed = {
@@ -1032,6 +1132,11 @@ export class Scheduler implements SnapshotSink {
     const subject = this.subjectOf(state, item);
     this.observe((o) => o.slotWait?.(subject));
     this.slotQueue.push(state);
+    if (refusal !== undefined) {
+      this.counts.liveWaits++;
+      this.line(`waiting for live (${refusal}) ${this.suffix(item)}`);
+      return;
+    }
     this.counts.slotWaits++;
     this.line(
       `waiting for slot (${this.runningCount} running) ${this.suffix(item)}`,
@@ -1046,9 +1151,16 @@ export class Scheduler implements SnapshotSink {
     this.slotQueue = this.slotQueue.filter((queued) => queued !== state);
   }
 
-  /** Gives freed slots to queued files in order; each is re-checked before its call. */
+  /**
+   * Gives freed slots to queued files in order; each is re-checked before its call. Stops at the
+   * first refused admission (card 15), so the order holds until it admits again.
+   */
   private drain(): void {
-    while (this.hasSlot() && this.slotQueue.length > 0) {
+    while (
+      this.hasSlot() &&
+      this.slotQueue.length > 0 &&
+      this.refusal() === undefined
+    ) {
       const [state, ...rest] = this.slotQueue;
       this.slotQueue = rest;
       const wait = state.slotWait;
@@ -1072,6 +1184,7 @@ export class Scheduler implements SnapshotSink {
       contentHash,
       detectorVersion: this.detector.version,
       controller: new AbortController(),
+      ...(item.liveRetry === true && { liveRetry: true }),
     };
     state.active = active;
     this.runningCount++;
@@ -1107,6 +1220,58 @@ export class Scheduler implements SnapshotSink {
       }),
     );
     void this.settle(state, active, settled);
+  }
+
+  /**
+   * Card 15: when the live-call gate stopped this request, its content is still the file's
+   * latest and nothing newer waits, the content is kept rather than dropped. A `live-disabled`
+   * skip sent nothing, so it simply waits again. A run the gate interrupted (`gateClosed`) gets
+   * one retry when the gate reopens; if that retry is interrupted too, it waits for a new edit or
+   * an explicit Enable or Retry. Never retries an ordinary failure.
+   */
+  private keepIfLiveClosed(
+    state: FileState,
+    active: ActiveRequest,
+    result: DetectorResult,
+  ): void {
+    // Only an admission check can wake kept work when the gate reopens; without one, keeping it
+    // would just run it again at once.
+    if (
+      this.admission === undefined ||
+      result.ok ||
+      !state.open ||
+      state.pending !== undefined ||
+      active.contentHash !== state.latestHash ||
+      active.detectorVersion !== this.detector.version
+    ) {
+      return;
+    }
+    const item: PendingSnapshot = {
+      snapshot: active.snapshot,
+      contentHash: active.contentHash,
+      detectorVersion: active.detectorVersion,
+    };
+    const { failure } = result;
+    if (failure.kind === 'skipped') {
+      if (failure.reason === 'live-disabled') {
+        state.pending =
+          active.liveRetry === true ? { ...item, liveRetry: true } : item;
+        this.line(`pending kept (live closed) ${this.suffix(item)}`);
+      }
+      return;
+    }
+    if (failure.gateClosed !== true) {
+      return;
+    }
+    if (active.liveRetry === true) {
+      state.interrupted = item;
+      this.line(
+        `interrupted again; waiting for an edit or Retry ${this.suffix(item)}`,
+      );
+      return;
+    }
+    state.pending = { ...item, liveRetry: true };
+    this.line(`pending kept for one retry (live closed) ${this.suffix(item)}`);
   }
 
   /** A throwing listener must not leave the file's pending work stranded. */
@@ -1226,6 +1391,8 @@ export class Scheduler implements SnapshotSink {
     });
     const subject = this.subjectOf(state, active);
     this.observe((o) => o.settled?.(subject, active.n, result));
+
+    this.keepIfLiveClosed(state, active, result);
 
     // Only the latest pending snapshot goes on, through the cache; the settled request itself
     // is never retried here, even if it failed. A completion starts a cooldown (a skip doesn't),

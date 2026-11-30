@@ -246,6 +246,7 @@ describe('scheduler basics', () => {
       pendingCleared: 0,
       pendingDropped: 0,
       slotWaits: 0,
+      liveWaits: 0,
     });
     expect(Object.isFrozen(scheduler.stats())).toBe(true);
 
@@ -1042,6 +1043,7 @@ describe('inspection (US5)', () => {
       pendingCleared: 1,
       pendingDropped: 1,
       slotWaits: 0,
+      liveWaits: 0,
     });
     expect(Object.isFrozen(scheduler.stats())).toBe(true);
     expect(detector.outstanding).toBe(3);
@@ -1480,6 +1482,7 @@ describe('event coalescing: inspection (card 05 US4)', () => {
       pendingCleared: 1,
       pendingDropped: 1,
       slotWaits: 0,
+      liveWaits: 0,
     });
     expect(scheduler.fileState(W, A_URI)).toMatchObject({
       latestHash: sha256Hex(c.content),
