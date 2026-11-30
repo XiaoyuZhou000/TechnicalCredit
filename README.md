@@ -131,7 +131,8 @@ npm run compile
 | `npm run compile`      | Type-check, lint, and bundle with esbuild                    |
 | `npm run watch`        | Watch mode — runs `tsc` and esbuild in parallel              |
 | `npm run package`      | Production build (minified, no sourcemaps)                   |
-| `npm test`             | Run the Jest test suite                                      |
+| `npm test`             | Run the offline Jest suites (no API key, no cost)            |
+| `npm run test:live`    | Billed live heuristic tests (`src/test/creational/`)         |
 | `npm run lint:check`   | Lint with zero-warning enforcement                           |
 | `npm run lint:fix`     | Auto-fix lint issues                                         |
 | `npm run tsc:check`    | Type-check only                                              |
@@ -212,25 +213,26 @@ background analysis still needs card 15's usage limits before it is enabled.
 ## Testing
 
 Tests are written with [Jest](https://jestjs.io/) (via `ts-jest`) and live alongside
-the source under `src/test/`. Test files match `src/**/*.test.ts`.
+the source under `src/test/`. Test files match `src/**/*.test.ts`. There are two commands:
 
 ```bash
 npm test
 ```
 
-The suite has two layers:
+runs every offline suite: no API key, no network, no cost. It fails any test that loads the
+real Claude client, and it includes the end-to-end suite (`src/test/background/endToEnd*.test.ts`)
+that follows a Java file from its first event to Preview, Accept or Dismiss. See
+[ARCHITECTURE.md](ARCHITECTURE.md), "Verification (card 18)", for what each test proves.
 
-- **Context unit tests** (`buildContextCore.test.ts`) — verify the pure, vscode-free
-  context assembly (e.g. package/import extraction) against the
-  `src/test/mockCode/MockTest.java` fixture. These run offline.
-- **Live heuristic tests** (`priorityHeuristicTests/h1, h2, h4, h5`) — send fixture
-  constructs through the full production path (`buildContextFromSource` →
-  `createUserPrompt` → `callClaude`) via the `support/analyseLive.ts` helper, then
-  assert on the parsed `TCResult` JSON (positive and negative cases per heuristic).
-  These make real Claude API calls, so they **require `ANTHROPIC_API_KEY`** and use a
-  60s per-test timeout.
+```bash
+npm run test:live
+```
 
-Remaining heuristics do not yet have dedicated live fixture coverage.
+runs the live heuristic tests under `src/test/creational/`. They send fixture constructs through
+the full production path (`buildContextFromSource` → `createUserPrompt` → `callClaude`) via the
+`support/analyseLive.ts` helper and assert on the parsed `TCResult` JSON. They make real Claude
+API calls, so they **require `ANTHROPIC_API_KEY`, are billed**, and use a 60 s per-test timeout.
+Run them only when the person paying asks. Only the prototype heuristic has live fixtures so far.
 
 ## Project Structure
 
