@@ -5,6 +5,7 @@ import {
   type SuggestionPresenter,
 } from '@/background/suggestions/suggestionPresenter';
 import type { SuggestionStore } from '@/background/suggestions/suggestionStore';
+import { DocumentHashes } from '@/comment/documentHashes';
 import type { PendingAnnotation } from '@/comment/pendingAnnotation';
 
 /** Runs when a background hint is clicked; hidden from the command palette. */
@@ -27,16 +28,18 @@ export class SuggestionLens
   implements vscode.CodeLensProvider, vscode.Disposable
 {
   private readonly changed = new vscode.EventEmitter<void>();
-  private readonly hashes = new Map<
-    string,
-    { version: number; hash: string }
-  >();
+  private readonly hashes: DocumentHashes;
   private readonly stopListening: () => void;
+  private readonly forgetClosed: vscode.Disposable;
 
   readonly onDidChangeCodeLenses = this.changed.event;
 
   constructor(private readonly options: SuggestionLensOptions) {
+    this.hashes = new DocumentHashes(options.hash);
     this.stopListening = options.store.onChange(() => this.refresh());
+    this.forgetClosed = vscode.workspace.onDidCloseTextDocument((document) =>
+      this.hashes.forget(document.uri.toString()),
+    );
   }
 
   /** Something the hints depend on changed (a delivery, a version switch, a preview). */
@@ -52,7 +55,9 @@ export class SuggestionLens
     return this.options.store
       .suggestionsFor({
         fileUri: uri,
-        contentHash: this.hashOf(document),
+        contentHash: this.hashes.hashOf(uri, document.version, () =>
+          document.getText(),
+        ),
         detectorVersion: this.options.detectorVersion(),
         lineCount: document.lineCount,
       })
@@ -71,20 +76,9 @@ export class SuggestionLens
 
   dispose(): void {
     this.stopListening();
+    this.forgetClosed.dispose();
     this.changed.dispose();
     this.hashes.clear();
-  }
-
-  /** Hashing the whole text once per document version is enough. */
-  private hashOf(document: vscode.TextDocument): string {
-    const uri = document.uri.toString();
-    const known = this.hashes.get(uri);
-    if (known?.version === document.version) {
-      return known.hash;
-    }
-    const hash = this.options.hash(document.getText());
-    this.hashes.set(uri, { version: document.version, hash });
-    return hash;
   }
 }
 
