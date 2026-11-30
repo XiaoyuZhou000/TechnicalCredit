@@ -23,7 +23,13 @@ import {
   formatTCComment,
   MOCK_SUGGESTION_COMMENT,
 } from '@/comment/formatComment';
-import { PendingPreviews, previewIntact } from '@/comment/pendingPreviews';
+import {
+  lineAfterRemoving,
+  PendingPreviews,
+  previewIntact,
+  type PendingItem,
+  type TextChange,
+} from '@/comment/pendingPreviews';
 import {
   createFakeTimers,
   type FakeTimers,
@@ -372,12 +378,13 @@ async function labeling(options: { readonly mock?: boolean } = {}) {
       trigger: 'edit',
       observedAt: timers.now(),
     });
-  let reconcile = () => {};
+  let track = (_change: TextChange) => {};
   const edit = (next: string) => {
+    const change = lineChange(content, next);
     content = next;
     version += 1;
     report();
-    reconcile();
+    track(change);
   };
 
   report();
@@ -407,40 +414,61 @@ async function labeling(options: { readonly mock?: boolean } = {}) {
     run.store.setPendingPreviews(uri, count);
   });
   previews.onResolved(({ id, outcome }) => presenter.resolved(id, outcome));
-  reconcile = () => {
-    previews.reconcile(A_URI, content.split('\n'));
+  track = (change) => {
+    previews.applyChanges(A_URI, [change]);
   };
-
-  const sink = {
-    previewAll: (texts: string[], line: number) => {
+  const deleteItems = (items: readonly PendingItem[]) => {
+    const intact = items.filter((item) =>
+      previewIntact(content.split('\n'), item),
+    );
+    for (const item of [...intact].sort((a, b) => b.start - a.start)) {
       const lines = content.split('\n');
-      const inserted = texts.flatMap((t) => t.split('\n'));
-      edit(
-        [...lines.slice(0, line), ...inserted, ...lines.slice(line)].join('\n'),
-      );
-      let start = line;
-      const ranges = texts.map((t) => {
-        const lines = t.split('\n');
-        const range = { start, end: start + lines.length - 1, lines };
-        start += lines.length;
-        return range;
-      });
-      return Promise.resolve(previews.add(A_URI, ranges));
+      lines.splice(item.start, item.end - item.start + 1);
+      edit(lines.join('\n'));
+    }
+    return intact;
+  };
+  /** Set to make the next preview wait between deleting old previews and inserting new ones. */
+  let pause: (() => Promise<void>) | undefined;
+
+  // As `PendingAnnotation.previewAll` does.
+  const sink = {
+    previewAll: async (texts: string[], insertLine: number) => {
+      previews.beginReplace(A_URI);
+      try {
+        previews.verify(A_URI, content.split('\n'));
+        const replaced = previews.dismissFile(A_URI, 'replaced');
+        const line = lineAfterRemoving(deleteItems(replaced), insertLine);
+        if (pause !== undefined) {
+          await pause();
+        }
+        const lines = content.split('\n');
+        const inserted = texts.flatMap((t) => t.split('\n'));
+        edit(
+          [...lines.slice(0, line), ...inserted, ...lines.slice(line)].join(
+            '\n',
+          ),
+        );
+        let start = line;
+        const ranges = texts.map((t) => {
+          const lines = t.split('\n');
+          const range = { start, end: start + lines.length - 1, lines };
+          start += lines.length;
+          return range;
+        });
+        const ids = previews.add(A_URI, ranges);
+        previews.verify(A_URI, content.split('\n'));
+        return ids;
+      } finally {
+        previews.endReplace(A_URI);
+      }
     },
   };
   const dismiss = (id: string) => {
-    reconcile();
+    previews.verify(A_URI, content.split('\n'));
     const dismissed = previews.dismiss(id);
-    if (
-      dismissed !== undefined &&
-      previewIntact(content.split('\n'), dismissed.item)
-    ) {
-      const lines = content.split('\n');
-      lines.splice(
-        dismissed.deleteLines.start,
-        dismissed.deleteLines.end - dismissed.deleteLines.start + 1,
-      );
-      edit(lines.join('\n'));
+    if (dismissed !== undefined) {
+      deleteItems([dismissed.item]);
     }
   };
   const visible = () => run.store.suggestionsFor(run.read(content));
@@ -455,6 +483,38 @@ async function labeling(options: { readonly mock?: boolean } = {}) {
     edit,
     visible,
     content: () => content,
+    setPause: (next: (() => Promise<void>) | undefined) => {
+      pause = next;
+    },
+  };
+}
+
+/**
+ * The one change an editor reports for replacing `before` with `after`: the lines between their
+ * common first and last lines, as whole lines.
+ */
+function lineChange(before: string, after: string): TextChange {
+  const a = before.split('\n');
+  const b = after.split('\n');
+  let first = 0;
+  while (first < a.length && first < b.length && a[first] === b[first]) {
+    first++;
+  }
+  let last = 0;
+  while (
+    last < a.length - first &&
+    last < b.length - first &&
+    a[a.length - 1 - last] === b[b.length - 1 - last]
+  ) {
+    last++;
+  }
+  const added = b.slice(first, b.length - last);
+  return {
+    startLine: first,
+    startCharacter: 0,
+    endLine: a.length - last,
+    endCharacter: 0,
+    text: added.map((text) => `${text}\n`).join(''),
   };
 }
 
@@ -593,5 +653,68 @@ describe('labeling regressions from the PR #22 review (card 17)', () => {
     run.timers.advance(run.QUIET);
     await flush();
     expect(run.visible().map((s) => s.line)).toEqual([2, 6]);
+  });
+
+  it('keeps an identical accepted block when a new preview is undone and then dismissed', async () => {
+    // Every finding here formats to the same text, so A's accepted block and B's preview match.
+    const run = await labeling({ mock: true });
+    await run.presenter.preview(target(SOURCE), 2, run.sink);
+    run.previews.accept(run.previews.itemsFor(A_URI)[0].id);
+    run.timers.advance(run.QUIET);
+    run.detector.answer(1);
+    await flush();
+    const accepted = run.content();
+    const [b] = run.visible();
+
+    await run.presenter.preview(target(accepted), b.line, run.sink);
+    const [id] = run.previews.itemsFor(A_URI).map((item) => item.id);
+    run.edit(accepted); // Undo the insertion.
+    run.dismiss(id);
+
+    expect(run.content()).toBe(accepted);
+    expect(run.previews.itemsFor(A_URI)).toEqual([]);
+  });
+
+  it('stays held while a re-preview is half done, even past the quiet period', async () => {
+    const run = await labeling();
+    await run.presenter.preview(target(SOURCE), 6, run.sink);
+    const [old] = run.previews.itemsFor(A_URI);
+    // The engineer edits A while B's preview is pending: new content, held.
+    run.edit(run.content().replace('void a() {}', 'void a() { int x; }'));
+    const texts = [
+      run
+        .content()
+        .split('\n')
+        .slice(old.start, old.end + 1)
+        .join('\n'),
+    ];
+
+    let during: string | undefined;
+    run.setPause(() => {
+      // The old preview is deleted and the new one not yet inserted: transient content.
+      run.timers.advance(run.QUIET * 5);
+      during = run.scheduler.fileState(W, A_URI)?.waitingFor;
+      return Promise.resolve();
+    });
+    await run.sink.previewAll(texts, old.start);
+
+    expect(during).toBe('labeling');
+    expect(run.detector.calls).toHaveLength(1);
+    expect(run.previews.itemsFor(A_URI)).toHaveLength(1);
+    run.timers.advance(run.QUIET * 5);
+    expect(run.detector.calls).toHaveLength(1);
+    expect(run.scheduler.fileState(W, A_URI)?.waitingFor).toBe('labeling');
+  });
+
+  it('releases the hold when a re-preview fails part-way', async () => {
+    const run = await labeling();
+    await run.presenter.preview(target(SOURCE), 6, run.sink);
+    run.setPause(() => Promise.reject(new Error('edit failed')));
+    await expect(run.sink.previewAll(['// x'], 6)).rejects.toThrow(
+      'edit failed',
+    );
+    // The old preview was removed and no new one registered: nothing is pending.
+    expect(run.previews.itemsFor(A_URI)).toEqual([]);
+    expect(run.scheduler.fileState(W, A_URI)?.waitingFor).not.toBe('labeling');
   });
 });

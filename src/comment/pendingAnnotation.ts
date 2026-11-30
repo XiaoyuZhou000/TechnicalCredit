@@ -36,12 +36,10 @@ export class PendingAnnotation
         'diffEditor.insertedTextBackground',
       ),
     });
-    // Card 17 (PR #22 review): a preview's text can be undone, edited away or lost with its
-    // document, so every edit re-finds the file's previews, and a close drops them.
+    // Card 17 (PR #22 review): previews follow the document's own edits. An edit above one moves
+    // it, an edit touching it (an Undo, say) invalidates it, and a close drops the file's.
     this.listeners = [
-      vscode.workspace.onDidChangeTextDocument((event) =>
-        this.reconcile(event.document),
-      ),
+      vscode.workspace.onDidChangeTextDocument((event) => this.track(event)),
       vscode.workspace.onDidCloseTextDocument((document) =>
         this.closed(document.uri.toString()),
       ),
@@ -61,7 +59,9 @@ export class PendingAnnotation
   /**
    * Inserts all comment texts above the given line in a single edit, stacking them
    * in order. Each annotation gets its own Accept / Dismiss CodeLens. Returns their ids.
-   * Card 17: replaces only this file's earlier previews; other files' previews stay.
+   * Card 17: replaces only this file's earlier previews; other files' previews stay. The file
+   * stays held for labeling from the first deletion to the last registration, even if an edit
+   * fails (PR #22 review), so no analysis sees the preview half-replaced.
    */
   async previewAll(
     editor: vscode.TextEditor,
@@ -69,37 +69,44 @@ export class PendingAnnotation
     insertLine: number,
   ): Promise<readonly string[]> {
     const uri = editor.document.uri.toString();
-    this.reconcile(editor.document);
-    const replaced = this.previews.dismissFile(uri, 'replaced');
-    const deleted = await this.deleteLines(replaced);
-    const line = lineAfterRemoving(deleted, insertLine);
+    this.previews.beginReplace(uri);
+    try {
+      this.verify(editor.document);
+      const replaced = this.previews.dismissFile(uri, 'replaced');
+      const deleted = await this.deleteLines(replaced);
+      const line = lineAfterRemoving(deleted, insertLine);
 
-    await editor.edit((builder) => {
-      builder.insert(
-        new vscode.Position(line, 0),
-        texts.map((t) => `${t}\n`).join(''),
-      );
-    });
+      const inserted = await editor.edit((builder) => {
+        builder.insert(
+          new vscode.Position(line, 0),
+          texts.map((t) => `${t}\n`).join(''),
+        );
+      });
+      if (!inserted) {
+        return [];
+      }
 
-    const ranges: PreviewRange[] = [];
-    let start = line;
-    for (const text of texts) {
-      const lines = text.split('\n');
-      ranges.push({ start, end: start + lines.length - 1, lines });
-      start += lines.length;
+      const ranges: PreviewRange[] = [];
+      let start = line;
+      for (const text of texts) {
+        const lines = text.split('\n');
+        ranges.push({ start, end: start + lines.length - 1, lines });
+        start += lines.length;
+      }
+      const ids = this.previews.add(uri, ranges);
+      // The final guard: anything not exactly where it was inserted is dropped.
+      this.verify(editor.document);
+      return ids;
+    } finally {
+      this.previews.endReplace(uri);
+      this.refreshDecorations();
+      this.changed.fire();
     }
-    const ids = this.previews.add(uri, ranges);
-    // The insert may have been reported before the ids existed; check them against it now.
-    this.reconcile(editor.document);
-
-    this.refreshDecorations();
-    this.changed.fire();
-    return ids;
   }
 
   /** ACCEPT: Keeps the annotation text, removes the pending styling. */
   accept(id: string): void {
-    this.reconcileItem(id);
+    this.verifyItem(id);
     if (this.previews.accept(id) === undefined) {
       return;
     }
@@ -108,11 +115,12 @@ export class PendingAnnotation
   }
 
   /**
-   * DISMISS: Deletes the annotation text; later items in the same file move up. Card 17: only
+   * DISMISS: Deletes the annotation text; later items in the same file move up as that deletion
+   * is reported. Card 17: only
    * if the preview's own text is still exactly there.
    */
   async dismiss(id: string): Promise<void> {
-    this.reconcileItem(id);
+    this.verifyItem(id);
     const dismissed = this.previews.dismiss(id);
     if (dismissed === undefined) {
       return;
@@ -125,7 +133,7 @@ export class PendingAnnotation
   /** Discards all pending annotations, in every file. */
   async dismissAll(): Promise<void> {
     for (const document of vscode.workspace.textDocuments) {
-      this.reconcile(document);
+      this.verify(document);
     }
     const all = this.previews.all();
     if (all.length === 0) {
@@ -165,23 +173,42 @@ export class PendingAnnotation
     this.changed.dispose();
   }
 
-  private reconcile(document: vscode.TextDocument): void {
-    const uri = document.uri.toString();
+  private track(event: vscode.TextDocumentChangeEvent): void {
+    const uri = event.document.uri.toString();
     if (this.previews.itemsFor(uri).length === 0) {
       return;
     }
-    if (this.previews.reconcile(uri, linesOf(document)).changed) {
+    const changes = event.contentChanges.map((change) => ({
+      startLine: change.range.start.line,
+      startCharacter: change.range.start.character,
+      endLine: change.range.end.line,
+      endCharacter: change.range.end.character,
+      text: change.text,
+    }));
+    if (this.previews.applyChanges(uri, changes).changed) {
       this.refreshDecorations();
       this.changed.fire();
     }
   }
 
-  private reconcileItem(id: string): void {
+  /** The final guard: drops the file's previews whose text isn't exactly at their lines. */
+  private verify(document: vscode.TextDocument): void {
+    const uri = document.uri.toString();
+    if (this.previews.itemsFor(uri).length === 0) {
+      return;
+    }
+    if (this.previews.verify(uri, linesOf(document)).changed) {
+      this.refreshDecorations();
+      this.changed.fire();
+    }
+  }
+
+  private verifyItem(id: string): void {
     const item = this.previews.all().find((i) => i.id === id);
     const document =
       item === undefined ? undefined : this.openDocument(item.uri);
     if (document !== undefined) {
-      this.reconcile(document);
+      this.verify(document);
     }
   }
 
