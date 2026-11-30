@@ -2,15 +2,25 @@ import {
   DEFAULT_COOLDOWN_MS,
   DEFAULT_QUIET_MS,
 } from '@/background/scheduler/scheduler';
+import { MemoryQuotaStore } from '@/background/live/quotaStore';
 import {
+  E2EDoc,
   FAKED_INTERNAL_MODULES,
+  fixture,
   flush,
   startE2E,
   W,
   type E2E,
 } from '@/test/background/endToEndHarness';
 import { initParser } from '@/test/context/parserSetup';
-import { answer, candidate } from '@/test/detection/fakeClaude';
+import { HEURISTIC_CATEGORIES } from '@/prompts/heuristics';
+import {
+  answer,
+  candidate,
+  hold,
+  notCandidate,
+  type Script,
+} from '@/test/detection/fakeClaude';
 
 jest.mock('@/utils/claude', () => {
   throw new Error('@/utils/claude must not be loaded by offline tests');
@@ -223,6 +233,289 @@ describe('end to end: construct enumeration through the real detector (card 18 U
     expect(e2e.latest(doc)?.skipped).toBe('too-many-types');
     expect(e2e.cached(doc)).toBe(false);
     expect(e2e.assembly.live.status().attempts?.used).toBe(0);
+    e2e.shutdown();
+  });
+});
+
+/** Every heuristic call is held until released, so an analysis runs as long as a test wants. */
+const HOLD_ALL: Script = Object.fromEntries(
+  HEURISTIC_CATEGORIES.map((category) => [category, hold(notCandidate())]),
+);
+
+/** Releases held calls until the running analysis has nothing left waiting. */
+async function drain(e2e: E2E): Promise<void> {
+  for (let i = 0; i < 50 && e2e.claude.held() > 0; i++) {
+    e2e.claude.releaseAll();
+    await flush(10);
+  }
+  await flush(20);
+}
+
+/** The content each analysis started with, read from its first prompt's class source. */
+function analysedSources(e2e: E2E): string[] {
+  const seen: string[] = [];
+  for (const call of e2e.claude.calls) {
+    const source = call.user.split('Class source:')[1] ?? '';
+    if (call.category === 'abstraction') {
+      seen.push(source);
+    }
+  }
+  return seen;
+}
+
+const classWith = (field: string): string => `class A {\n  int ${field};\n}\n`;
+
+describe('end to end: scheduling, timing and cache rules (card 18 US2)', () => {
+  it('E2E-10 the Sprint 1 sequence 0 -> 1 -> 2 -> 2 with the real detector', async () => {
+    const e2e = startE2E({ script: HOLD_ALL });
+    const doc = e2e.open('A.java', classWith('v0'));
+    const counts: number[] = [];
+
+    for (let i = 1; i <= 5; i++) {
+      await e2e.tick(1000);
+      e2e.edit(doc, classWith(`v${i}`)); // an edit every second
+    }
+    counts.push(e2e.started());
+
+    await e2e.tick(QUIET); // 3 s of quiet: the first analysis starts and is held
+    counts.push(e2e.started());
+    await e2e.tick(2000);
+    await drain(e2e); // it settles 2 s later
+
+    for (let i = 6; i <= 15; i++) {
+      await e2e.tick(1000);
+      e2e.edit(doc, classWith(`v${i}`)); // edits while cooling down
+    }
+    await e2e.tick(COOL); // past both deadlines: exactly one follow-up
+    counts.push(e2e.started());
+    await drain(e2e);
+
+    await e2e.tick(COOL * 2); // nothing new
+    counts.push(e2e.started());
+
+    expect(counts).toEqual([0, 1, 2, 2]);
+    // Each analysis ran the newest content of its time.
+    expect(analysedSources(e2e).map((s) => /int (v\d+)/.exec(s)?.[1])).toEqual([
+      'v5',
+      'v15',
+    ]);
+    e2e.shutdown();
+  });
+
+  it('E2E-11 Auto Save, open and activate repeats cause no lookup, call or deadline change', async () => {
+    const e2e = startE2E();
+    const doc = e2e.open('MultiType.java');
+    await analyse(e2e);
+    const lookups = e2e.assembly.cache.stats();
+    const before = e2e.assembly.scheduler.fileState(W, doc.fileUri);
+
+    for (let i = 0; i < 10; i++) {
+      e2e.save(doc); // Auto Save with nothing changed
+      e2e.events.activated(doc);
+      e2e.events.opened(doc);
+      await e2e.tick(1000);
+    }
+    await e2e.tick(COOL * 2);
+
+    expect(e2e.started()).toBe(1);
+    expect(e2e.assembly.cache.stats()).toEqual(lookups);
+    expect(e2e.assembly.scheduler.fileState(W, doc.fileUri)?.lastChangeAt).toBe(
+      before?.lastChangeAt,
+    );
+    expect(e2e.assembly.scheduler.stats().duplicates).toBeGreaterThanOrEqual(
+      30,
+    );
+    e2e.shutdown();
+  });
+
+  it('E2E-12 the cache is rechecked right before launch: a result another window stored starts no call', async () => {
+    const shared = startE2E();
+    const other = startE2E({
+      cacheStore: shared.cacheStore,
+      quotaStore: shared.quotaStore,
+      clock: shared.clock,
+    });
+    const text = fixture('MultiType.java');
+    // The other window opens the file first; this one opens it 2 s later, so its work becomes due
+    // at 2 s + quiet, after the other window has analysed and stored the same content.
+    other.open('MultiType.java', text);
+    await shared.tick(2000);
+    const doc = shared.open('MultiType.java', text);
+    await shared.tick(QUIET - 2000);
+    await flush(50);
+    expect(other.analyses()).toBe(1);
+    expect(shared.started()).toBe(0); // still in its quiet period
+
+    await shared.tick(2000);
+    await flush(50);
+    expect(shared.started()).toBe(0);
+    expect(shared.latest(doc)?.source).toBe('cache');
+    other.shutdown();
+    shared.shutdown();
+  });
+
+  it('E2E-13 files are scheduled independently within the concurrency limit and the usage limit', async () => {
+    // Concurrency: two analyses at once (DEFAULT_MAX_CONCURRENT); a third file waits for a slot.
+    const e2e = startE2E({ script: HOLD_ALL });
+    const docs = ['A.java', 'B.java', 'C.java'].map((name, i) =>
+      e2e.open(name, classWith(`f${i}`)),
+    );
+    await e2e.tick(QUIET);
+    expect(e2e.started()).toBe(2);
+    expect(
+      e2e.assembly.scheduler.fileState(W, docs[2].fileUri)?.waitingFor,
+    ).toBe('slot');
+    await drain(e2e);
+    await drain(e2e);
+    await drain(e2e);
+    expect(e2e.started()).toBe(3);
+    expect(docs.every((doc) => e2e.latest(doc)?.ok === true)).toBe(true);
+    e2e.shutdown();
+
+    // Usage: one attempt left of 400. One file is admitted; the other waits for the live gate,
+    // keeps its content, and runs once the 24 h window has rolled on.
+    const quota = new MemoryQuotaStore();
+    await quota.transact(() => ({
+      attempts: Array.from({ length: 399 }, () => 0),
+      requests: [],
+      reservations: [],
+    }));
+    const limited = startE2E({ quotaStore: quota });
+    const first = limited.open('A.java', classWith('a'));
+    await limited.tick(1000);
+    const second = limited.open('B.java', classWith('b'));
+    await limited.tick(QUIET);
+    await flush(50);
+    expect(limited.latest(first)?.ok).toBe(true);
+    expect(limited.latest(second)).toBeUndefined();
+    expect(
+      limited.assembly.scheduler.fileState(W, second.fileUri)?.waitingFor,
+    ).toBe('live');
+
+    limited.clock.advance(24 * 60 * 60 * 1000);
+    await limited.tick(60_000);
+    await flush(50);
+    expect(limited.latest(second)?.ok).toBe(true);
+    expect(limited.analyses()).toBe(2);
+    limited.shutdown();
+  });
+
+  it('E2E-14 coalescing, in-flight deduplication, latest-pending, cooldown and cancellation in one run', async () => {
+    const e2e = startE2E({ script: HOLD_ALL });
+    const doc = e2e.open('A.java', classWith('v1'));
+    await e2e.tick(1000);
+    e2e.edit(doc, classWith('v2'));
+    await e2e.tick(1000);
+    e2e.edit(doc, classWith('v3')); // coalesced: only v3 is analysed
+    await e2e.tick(QUIET);
+    expect(e2e.started()).toBe(1);
+
+    // While v3 runs: no second call for the file, and only the latest content stays pending.
+    e2e.edit(doc, classWith('v4'));
+    e2e.edit(doc, classWith('v5'));
+    e2e.edit(doc, classWith('v3')); // back to the running content: pending cleared
+    e2e.edit(doc, classWith('v6'));
+    await e2e.tick(5000);
+    expect(e2e.started()).toBe(1);
+    expect(
+      e2e.assembly.scheduler.fileState(W, doc.fileUri)?.pending?.contentHash,
+    ).toBeDefined();
+
+    await drain(e2e);
+    await e2e.tick(COOL - 100);
+    expect(e2e.started()).toBe(1); // the cooldown holds the follow-up
+    await e2e.tick(200);
+    expect(e2e.started()).toBe(2);
+    expect(analysedSources(e2e).map((s) => /int (v\d+)/.exec(s)?.[1])).toEqual([
+      'v3',
+      'v6',
+    ]);
+
+    // Disposal cancels the running analysis: its calls are aborted and nothing is cached.
+    const running = e2e.claude.calls.filter((c) => c.user.includes('int v6;'));
+    e2e.shutdown();
+    await flush(20);
+    expect(running.length).toBeGreaterThan(0);
+    expect(running.every((c) => c.signal.aborted)).toBe(true);
+    expect(e2e.cached(doc)).toBe(false);
+  });
+
+  it('E2E-15 close and dispose leave no timers behind and no late state change', async () => {
+    const e2e = startE2E({ script: HOLD_ALL });
+    const closed = e2e.open('A.java', classWith('a'));
+    e2e.edit(closed, classWith('b'));
+    expect(e2e.clock.pendingCount).toBeGreaterThan(0);
+    e2e.close(closed);
+    await flush(20);
+    expect(e2e.clock.pendingCount).toBe(0);
+    expect(e2e.started()).toBe(0);
+
+    const running = e2e.open('B.java', classWith('c'));
+    await e2e.tick(QUIET);
+    expect(e2e.started()).toBe(1);
+    e2e.shutdown();
+    e2e.claude.releaseAll();
+    await flush(20);
+    expect(e2e.clock.pendingCount).toBe(0);
+    expect(e2e.visible(running)).toEqual([]);
+    expect(e2e.errors).toEqual([]);
+  });
+
+  it('E2E-16 after a restart or a reopen, a cached result is reused with no call and its suggestion appears', async () => {
+    const first = startE2E({ script: ABSTRACTION });
+    const doc = first.open('MultiType.java');
+    await analyse(first);
+    const lines = first.visible(doc).map((s) => s.line);
+    expect(lines).toHaveLength(3);
+
+    // Reopen in the same session.
+    first.close(doc);
+    const reopened = first.open('MultiType.java');
+    await analyse(first);
+    expect(first.started()).toBe(1);
+    expect(first.visible(reopened).map((s) => s.line)).toEqual(lines);
+
+    // A window reload: a new session over the same storage.
+    const second = first.restart();
+    const restored = second.open('MultiType.java');
+    await analyse(second);
+    expect(second.started()).toBe(0);
+    expect(second.claude.calls).toEqual([]);
+    expect(second.visible(restored).map((s) => s.line)).toEqual(lines);
+    second.shutdown();
+  });
+
+  it('E2E-17 the BA-16 stale-result scenario: current content keeps its entry, storage stays bounded, and going back costs no call', async () => {
+    const e2e = startE2E({ script: HOLD_ALL });
+    const doc = e2e.open('A.java', classWith('c'));
+    await e2e.tick(QUIET);
+    await drain(e2e); // C analysed and cached
+    expect(e2e.cached(doc)).toBe(true);
+
+    e2e.edit(doc, classWith('a'));
+    await e2e.tick(COOL);
+    expect(e2e.started()).toBe(2); // A runs, held
+    e2e.edit(doc, classWith('c')); // back to C while A runs
+    await e2e.tick(QUIET);
+    await drain(e2e); // A settles after the file moved on: a stale result
+    await e2e.tick(COOL);
+    await flush(20);
+    expect(e2e.started()).toBe(2); // C came from the cache
+    expect(e2e.cached(doc)).toBe(true);
+    expect(e2e.visible(doc)).toEqual([]); // no findings, and nothing stale shown
+
+    // Five distinct contents: the scope keeps four, never evicting the current one.
+    for (const field of ['d', 'e', 'f', 'g']) {
+      e2e.edit(doc, classWith(field));
+      await e2e.tick(COOL + QUIET);
+      await drain(e2e);
+    }
+    const hits = ['c', 'a', 'd', 'e', 'f', 'g'].filter((field) => {
+      const probe = new E2EDoc('A.java', classWith(field));
+      return e2e.cached(probe);
+    });
+    expect(hits).toHaveLength(4);
+    expect(hits).toContain('g');
     e2e.shutdown();
   });
 });
