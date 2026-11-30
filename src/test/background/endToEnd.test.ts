@@ -675,3 +675,105 @@ describe('end to end: the real detector path fails safely (card 18 US3)', () => 
     e2e.shutdown();
   });
 });
+
+describe('end to end: suggestions are current, isolated and loop-free (card 18 US4)', () => {
+  it('E2E-30 a fresh result and a cache hit of the same content give identical suggestions', async () => {
+    const fresh = startE2E({ script: ABSTRACTION });
+    const doc = fresh.open('MultiType.java');
+    await analyse(fresh);
+    const fromDetector = fresh.visible(doc);
+    expect(fresh.latest(doc)?.source).toBe('detector');
+
+    const reloaded = fresh.restart();
+    const again = reloaded.open('MultiType.java');
+    await analyse(reloaded);
+    expect(reloaded.latest(again)?.source).toBe('cache');
+    expect(reloaded.visible(again)).toEqual(fromDetector);
+    reloaded.shutdown();
+  });
+
+  it('E2E-31 after a change, nothing is drawn, and a click on an old hint previews nothing', async () => {
+    const e2e = startE2E({ script: ABSTRACTION });
+    const doc = e2e.open('MultiType.java');
+    await analyse(e2e);
+    const [line] = e2e.visible(doc).map((s) => s.line);
+
+    // The document changes before the hint is redrawn, or before it is clicked.
+    e2e.edit(doc, `${doc.getText()}\n// note`);
+    const edited = doc.getText();
+    expect(e2e.visible(doc)).toEqual([]);
+    expect(await e2e.click(doc, line)).toBe('stale');
+    expect(doc.getText()).toBe(edited);
+    expect(e2e.pendingIds(doc)).toEqual([]);
+
+    // The detector version changes before the click.
+    const other = e2e.open('Nested.java');
+    await e2e.tick(COOL + QUIET);
+    await flush(50);
+    const [otherLine] = e2e.visible(other).map((s) => s.line);
+    e2e.assembly.detector.setMode('mock');
+    expect(e2e.visible(other)).toEqual([]);
+    expect(await e2e.click(other, otherLine)).toBe('stale');
+    expect(e2e.pendingIds(other)).toEqual([]);
+    e2e.shutdown();
+  });
+
+  it('E2E-32 previews in two files stay isolated through accept and dismiss', async () => {
+    const e2e = startE2E({ script: ABSTRACTION });
+    const a = e2e.open('MultiType.java');
+    const b = e2e.open('Nested.java');
+    await analyse(e2e);
+    expect(await e2e.click(a, e2e.visible(a)[0].line)).toBe('previewed');
+    expect(await e2e.click(b, e2e.visible(b)[0].line)).toBe('previewed');
+    const bText = b.getText();
+    const bIds = e2e.pendingIds(b);
+
+    e2e.accept(a, e2e.pendingIds(a)[0]);
+    expect(e2e.pendingIds(b)).toEqual(bIds);
+    expect(b.getText()).toBe(bText);
+
+    // Dismissing B's preview deletes only B's lines; A keeps its accepted text.
+    const aAccepted = a.getText();
+    e2e.dismiss(b, bIds[0]);
+    expect(a.getText()).toBe(aAccepted);
+    expect(b.getText()).toBe(fixture('Nested.java'));
+    expect(e2e.pendingIds(a)).toEqual([]);
+    expect(e2e.pendingIds(b)).toEqual([]);
+    e2e.shutdown();
+  });
+
+  it('E2E-33 undo, close and accept each cause at most one analysis once the last preview resolves', async () => {
+    const e2e = startE2E({ script: ABSTRACTION });
+    const doc = e2e.open('MultiType.java');
+    const original = doc.getText();
+    await analyse(e2e);
+    const [first, second] = e2e.visible(doc).map((s) => s.line);
+
+    // Undo a preview: it is invalidated (not handled), and the original content is a cache hit.
+    expect(await e2e.click(doc, first)).toBe('previewed');
+    await e2e.tick(COOL * 3);
+    e2e.edit(doc, original);
+    await analyse(e2e);
+    expect(e2e.pendingIds(doc)).toEqual([]);
+    expect(e2e.started()).toBe(1);
+    expect(e2e.visible(doc).map((s) => s.line)).toContain(first);
+
+    // Close without saving, then reopen from disk: no analysis loop, the cache answers.
+    expect(await e2e.click(doc, second)).toBe('previewed');
+    e2e.close(doc);
+    const reopened = e2e.open('MultiType.java', original);
+    await analyse(e2e);
+    expect(e2e.started()).toBe(1);
+    expect(e2e.visible(reopened).map((s) => s.line)).toContain(second);
+
+    // Accept: one analysis of the accepted content, and nothing after it.
+    expect(await e2e.click(reopened, second)).toBe('previewed');
+    e2e.accept(reopened, e2e.pendingIds(reopened)[0]);
+    await e2e.tick(COOL + QUIET);
+    await flush(50);
+    expect(e2e.started()).toBe(2);
+    await e2e.tick(COOL * 6);
+    expect(e2e.started()).toBe(2);
+    e2e.shutdown();
+  });
+});
