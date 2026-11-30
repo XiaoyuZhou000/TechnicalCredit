@@ -3,7 +3,6 @@ import * as vscode from 'vscode';
 import { buildContext } from '@/context/buildContext';
 import { findAdrs } from '@/context/findAdrs';
 import { formatTCComment } from '@/comment/formatComment';
-import type { PendingAnnotation } from '@/comment/pendingAnnotation';
 import {
   detectTechnicalCredit,
   type ClaudeClient,
@@ -14,8 +13,17 @@ import {
  * finding. Detection itself is the shared service; this adapter owns the editor, progress,
  * messages and preview. It deliberately bypasses the background cache and scheduler.
  */
+/** What the manual command needs from the labeling UI; what the preview returns is unused. */
+export interface PreviewController {
+  previewAll(
+    editor: vscode.TextEditor,
+    texts: string[],
+    insertLine: number,
+  ): Promise<unknown>;
+}
+
 export async function analyseForTC(
-  controller: Pick<PendingAnnotation, 'previewAll'>,
+  controller: PreviewController,
   client: ClaudeClient,
 ) {
   // Check for active editor

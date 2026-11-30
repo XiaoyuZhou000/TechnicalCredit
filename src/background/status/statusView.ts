@@ -61,6 +61,9 @@ function waitingCell(
   if (file.keptUntil !== undefined) {
     return escapeHtml(`closed · cooldown until ${time(file.keptUntil)}`);
   }
+  if (file.pending !== undefined && file.waitingFor === 'labeling') {
+    return 'waiting for labeling to finish';
+  }
   if (
     file.pending === undefined ||
     file.waitingFor === undefined ||

@@ -81,7 +81,7 @@ export interface TimingRecord {
     | 'skipped';
   readonly skipReason?: SkipReason;
   readonly findings?: number;
-  /** Result delivery is card 17's; until then it is not available. */
+  /** Card 17 delivers results but does not time when a hint is drawn, so this is not available. */
   readonly delivery: 'n/a';
 }
 

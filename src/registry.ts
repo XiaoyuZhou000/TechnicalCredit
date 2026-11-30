@@ -40,6 +40,7 @@ export function register(context: vscode.ExtensionContext): void {
     ),
   );
 
-  // Background Agent (Sprint 1): file monitoring only; see ARCHITECTURE.md.
-  startBackgroundAgent(context);
+  // Background Agent: analysis in the background, and (card 17) its suggestions through the same
+  // labeling controller as the manual command; see ARCHITECTURE.md.
+  startBackgroundAgent(context, { annotations: annotationController });
 }

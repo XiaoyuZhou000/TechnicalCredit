@@ -5,6 +5,7 @@ import type {
 } from '@/background/cache/resultCache';
 import type {
   Detector,
+  DetectorFinding,
   DetectorResult,
   SkipReason,
 } from '@/background/detector/detector';
@@ -93,6 +94,11 @@ export interface SchedulerOptions {
   /** Called once per released request, after its store; tests and the later display use it. */
   readonly onSettled?: (event: SettledRequest) => void;
   /**
+   * Card 17: every successful result (after its store) and every cache hit, for the suggestion
+   * store. Guarded like `onSettled`: a throwing listener is logged and ignored.
+   */
+  readonly onDelivery?: (delivery: DeliveredResult) => void;
+  /**
    * Card 15A: told about every transition, for timing. Observe-only: its calls are guarded and
    * their results ignored, so no decision depends on it.
    */
@@ -102,6 +108,22 @@ export interface SchedulerOptions {
 }
 
 /** Never carries file text, so it is safe to log or keep. */
+/**
+ * Card 17: a successful result or a cache hit, as the suggestion store receives it. Carries the
+ * content it is for, held in memory only and never logged (constitution VI), so the store can work
+ * out each finding's type. Delivered whether or not it is still current: the reader decides.
+ */
+export interface DeliveredResult {
+  readonly workspaceId: string;
+  readonly fileUri: string;
+  readonly contentHash: string;
+  readonly content: string;
+  readonly detectorId: string;
+  readonly detectorVersion: string;
+  readonly findings: readonly DetectorFinding[];
+  readonly source: 'detector' | 'cache';
+}
+
 export interface SettledRequest {
   readonly workspaceId: string;
   readonly fileUri: string;
@@ -140,7 +162,7 @@ export interface FileStateView {
    * have passed and the work waits for a free call slot (card 11), or `'live'` when a slot is
    * free but the admission check refuses the call (card 15).
    */
-  readonly waitingFor?: 'quiet' | 'cooldown' | 'slot' | 'live';
+  readonly waitingFor?: 'quiet' | 'cooldown' | 'slot' | 'live' | 'labeling';
   /**
    * `false` after close: while the closed file's request still runs, or (card 07) while its
    * cooldown does, so a reopen still waits for it. Closed files never receive results.
@@ -357,10 +379,13 @@ export class Scheduler implements SnapshotSink {
   private readonly cooldownMs: number;
   private readonly maxConcurrent: number;
   private readonly onSettled?: (event: SettledRequest) => void;
+  private readonly onDelivery?: (delivery: DeliveredResult) => void;
   private readonly observer?: SchedulerObserver;
   private readonly admission?: Admission;
   private readonly stopAdmission?: () => void;
   private readonly states = new Map<string, FileState>();
+  /** Card 17: files with pending previews; their background analysis waits. */
+  private readonly held = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private notifyQueued = false;
   private readonly counts: Record<keyof SchedulerStats, number> = {
@@ -401,6 +426,7 @@ export class Scheduler implements SnapshotSink {
       options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT,
     );
     this.onSettled = options.onSettled;
+    this.onDelivery = options.onDelivery;
     this.observer = options.observer;
     this.admission = options.admission;
     this.stopAdmission = this.admission?.onChange(() => {
@@ -451,7 +477,11 @@ export class Scheduler implements SnapshotSink {
     }
     const subject = this.subjectOf(state, item);
     this.observe((o) => o.changed?.(subject));
-    if (state.active === undefined && this.isDue(state)) {
+    if (
+      state.active === undefined &&
+      !this.held.has(key) &&
+      this.isDue(state)
+    ) {
       if (state.pending !== undefined) {
         // Superseded by this snapshot, which starts now instead.
         state.pending = undefined;
@@ -501,7 +531,47 @@ export class Scheduler implements SnapshotSink {
     }
     this.states.clear();
     this.slotQueue = [];
+    this.held.clear();
     this.runningCount = 0;
+  }
+
+  /**
+   * Card 17: the file has pending previews, whose inserted text changes it. Until released, its
+   * reports still update the latest and pending content, but nothing is analysed and no wake-up
+   * is set. A request already running finishes. Idempotent; `releaseFromLabeling` ends it.
+   */
+  holdForLabeling(workspaceId: string, fileUri: string): void {
+    const key = keyOf(workspaceId, fileUri);
+    if (this.disposed || this.held.has(key)) {
+      return;
+    }
+    this.held.add(key);
+    const state = this.states.get(key);
+    if (state !== undefined) {
+      this.cancelWakeup(state);
+      this.dequeue(state);
+    }
+    this.line(`held for labeling ${fileUri}`);
+  }
+
+  /**
+   * Card 17: the file's last pending preview was resolved. Its latest pending content, if any,
+   * goes on once, through the quiet period, cooldown, cache and admission as usual. Idempotent.
+   *
+   * The quiet period restarts here: Dismiss resolves a preview before its text is deleted, so
+   * the edit that removes it arrives just after, and only that final content is analysed.
+   */
+  releaseFromLabeling(workspaceId: string, fileUri: string): void {
+    const key = keyOf(workspaceId, fileUri);
+    if (this.disposed || !this.held.delete(key)) {
+      return;
+    }
+    this.line(`released from labeling ${fileUri}`);
+    const state = this.states.get(key);
+    if (state !== undefined) {
+      state.lastChangeAt = Math.max(state.lastChangeAt, this.clock.now());
+      this.advance(state);
+    }
   }
 
   /**
@@ -623,8 +693,9 @@ export class Scheduler implements SnapshotSink {
       lastChangeAt: state.lastChangeAt,
       ...(pending && {
         eligibleAt: this.eligibleAt(state),
-        waitingFor:
-          state.slotWait !== undefined
+        waitingFor: this.held.has(state.key)
+          ? 'labeling'
+          : state.slotWait !== undefined
             ? this.queueReason()
             : this.waitingFor(state),
       }),
@@ -909,6 +980,13 @@ export class Scheduler implements SnapshotSink {
     if (next === undefined || state.active !== undefined || !state.open) {
       return false;
     }
+    // Card 17: while the file has pending previews, its work waits with no timer and no queue
+    // place; `releaseFromLabeling` brings it back here.
+    if (this.held.has(state.key)) {
+      this.cancelWakeup(state);
+      this.dequeue(state);
+      return false;
+    }
     if (this.isDue(state)) {
       state.pending = undefined;
       this.cancelWakeup(state);
@@ -1047,6 +1125,12 @@ export class Scheduler implements SnapshotSink {
         at: this.clock.now(),
       };
       this.line(`cache hit ${findings} findings ${this.suffix(item)}`);
+      this.deliver(
+        item,
+        this.detector.version,
+        lookup.entry.output.findings,
+        'cache',
+      );
       const subject = this.subjectOf(state, item);
       const wait = this.waitSplit(state);
       this.observe((o) => o.cacheHit?.(subject, wait, findings));
@@ -1274,6 +1358,32 @@ export class Scheduler implements SnapshotSink {
     this.line(`pending kept for one retry (live closed) ${this.suffix(item)}`);
   }
 
+  /** Card 17: hands a result to the suggestion store; its failure never affects scheduling. */
+  private deliver(
+    item: PendingSnapshot,
+    detectorVersion: string,
+    findings: readonly DetectorFinding[],
+    source: DeliveredResult['source'],
+  ): void {
+    if (this.onDelivery === undefined) {
+      return;
+    }
+    try {
+      this.onDelivery({
+        workspaceId: item.snapshot.workspaceId,
+        fileUri: item.snapshot.fileUri,
+        contentHash: item.contentHash,
+        content: item.snapshot.content,
+        detectorId: this.detector.id,
+        detectorVersion,
+        findings,
+        source,
+      });
+    } catch (error) {
+      this.line(`delivery listener error: ${messageOf(error)}`);
+    }
+  }
+
   /** A throwing listener must not leave the file's pending work stranded. */
   private report(event: SettledRequest): void {
     if (this.onSettled === undefined) {
@@ -1389,6 +1499,14 @@ export class Scheduler implements SnapshotSink {
       stored,
       eligible,
     });
+    if (result.ok) {
+      this.deliver(
+        active,
+        active.detectorVersion,
+        result.output.findings,
+        'detector',
+      );
+    }
     const subject = this.subjectOf(state, active);
     this.observe((o) => o.settled?.(subject, active.n, result));
 

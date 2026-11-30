@@ -15,6 +15,7 @@ import {
 import { RealDetector } from '@/background/detector/realDetector';
 import { DetectorVersionTracker } from '@/background/detector/versionTracker';
 import { startFileEventMonitor } from '@/background/events/fileEventMonitor';
+import { NO_WORKSPACE_ID } from '@/background/events/fileEvents';
 import {
   createLoggingSink,
   describeSinkError,
@@ -39,6 +40,14 @@ import {
 import { RequestTimeline } from '@/background/scheduler/timeline';
 import { BackgroundStatus } from '@/background/status/backgroundStatus';
 import { BackgroundStatusPanel } from '@/background/status/statusPanel';
+import { SuggestionPresenter } from '@/background/suggestions/suggestionPresenter';
+import { SuggestionStore } from '@/background/suggestions/suggestionStore';
+import { typeKeysFor } from '@/background/suggestions/typeKeys';
+import type { PendingAnnotation } from '@/comment/pendingAnnotation';
+import {
+  registerPreviewSuggestionCommand,
+  SuggestionLens,
+} from '@/comment/suggestionLens';
 import { findAdrs, type AdrSummary } from '@/context/findAdrs';
 import {
   callClaude,
@@ -148,7 +157,17 @@ function messageOf(error: unknown): string {
 }
 
 /** Composition root for the Background Agent; every piece it creates is disposed with the extension. */
-export function startBackgroundAgent(context: vscode.ExtensionContext): void {
+export interface BackgroundAgentOptions {
+  /** Card 17: the labeling UI's controller, shared with the manual command. */
+  readonly annotations: PendingAnnotation;
+}
+
+export function startBackgroundAgent(
+  context: vscode.ExtensionContext,
+  options: BackgroundAgentOptions,
+): void {
+  // Card 17: suggestions preview through the same controller as the manual command.
+  const { annotations } = options;
   const channel = vscode.window.createOutputChannel(
     'Technical Credit (Background)',
   );
@@ -256,6 +275,8 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
     now: () => performance.now(),
     log: (line) => log(`${new Date(realClock.now()).toISOString()} ${line}`),
   });
+  // Card 17: the one boundary through which fresh results and cache hits reach the labeling UI.
+  const suggestions = new SuggestionStore({ typeKeys: typeKeysFor });
   // Cards 05–07 add coalescing, debounce and cooldown to this scheduler, not a second sink.
   const scheduler = new Scheduler({
     inner: createLoggingSink(log),
@@ -269,7 +290,52 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
     maxConcurrent: DEFAULT_MAX_CONCURRENT,
     observer: timeline,
     admission: modeAdmission({ detector, controller: live }),
+    onDelivery: (delivery) => void suggestions.deliver(delivery),
   });
+  // Card 17: passive hints, and their click, through the manual command's labeling controller.
+  const presenter = new SuggestionPresenter({
+    store: suggestions,
+    detectorVersion: () => detector.version,
+    hash: sha256Hex,
+  });
+  const suggestionLens = new SuggestionLens({
+    store: suggestions,
+    detectorVersion: () => detector.version,
+    hash: sha256Hex,
+  });
+  const lensRegistration = vscode.languages.registerCodeLensProvider(
+    { language: 'java' },
+    suggestionLens,
+  );
+  const previewSuggestion = registerPreviewSuggestionCommand(
+    presenter,
+    annotations,
+    suggestionLens,
+  );
+  // A version switch makes every result stale until new ones arrive: redraw the hints.
+  const stopVersionRefresh = detector.onVersionChange(() =>
+    suggestionLens.refresh(),
+  );
+  const forgetClosed = vscode.workspace.onDidCloseTextDocument((document) =>
+    suggestions.fileClosed(document.uri.toString()),
+  );
+  // Card 17: while a file has pending previews, their inserted text is not the engineer's code:
+  // its analysis waits and its hints hide, and it is analysed once after the last is resolved.
+  const stopPendingWatch = annotations.onDidChangePending(({ uri, count }) => {
+    const workspaceId =
+      vscode.workspace
+        .getWorkspaceFolder(vscode.Uri.parse(uri))
+        ?.uri.toString() ?? NO_WORKSPACE_ID;
+    if (count > 0) {
+      scheduler.holdForLabeling(workspaceId, uri);
+    } else {
+      scheduler.releaseFromLabeling(workspaceId, uri);
+    }
+    suggestions.setPendingPreviews(uri, count);
+  });
+  const stopResolveWatch = annotations.onDidResolve(({ id, outcome }) =>
+    presenter.resolved(id, outcome),
+  );
   // Compared before the startup scan, so the change is known when its count is logged. Only
   // the settings listener below can announce a change, and it exists only once the monitor does.
   const tracker = new DetectorVersionTracker({
@@ -402,6 +468,14 @@ export function startBackgroundAgent(context: vscode.ExtensionContext): void {
     monitor,
     versionSetting,
     showStatus,
+    previewSuggestion,
+    lensRegistration,
+    forgetClosed,
+    { dispose: stopPendingWatch },
+    { dispose: stopResolveWatch },
+    { dispose: stopVersionRefresh },
+    suggestionLens,
+    { dispose: () => suggestions.dispose() },
     enableLive,
     disableLive,
     retryLive,

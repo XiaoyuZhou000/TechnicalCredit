@@ -42,6 +42,10 @@
       {
         "command": "technicalcredit.retryLiveAnalysis",
         "title": "Technical Credit: Retry Live Background Analysis"
+      },
+      {
+        "command": "technicalcredit.previewBackgroundSuggestion",
+        "title": "Technical Credit: Preview Background Suggestion"
       }
     ],
     "menus": {
@@ -59,6 +63,10 @@
         },
         {
           "command": "technicalcredit.dismissTCComment",
+          "when": "false"
+        },
+        {
+          "command": "technicalcredit.previewBackgroundSuggestion",
           "when": "false"
         }
       ]
