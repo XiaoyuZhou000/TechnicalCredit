@@ -1118,6 +1118,18 @@ describe('live analysis on the status page (card 15)', () => {
     expect(status.snapshot().nextChangeAt).toBe(30_000);
   });
 
+  it('shows a file with pending previews as waiting for labeling (card 17)', () => {
+    const { status, scheduler } = liveStatus(undefined);
+    scheduler.holdForLabeling(W, A_URI);
+    scheduler.submit(snapshot(A_URI, 'class A {}'));
+    const html = render(status);
+    expect(html).toContain('waiting for labeling to finish');
+    expect(status.snapshot().session.analyses).toBe(0);
+
+    scheduler.releaseFromLabeling(W, A_URI);
+    expect(render(status)).not.toContain('waiting for labeling to finish');
+  });
+
   it('shows a file held for the gate as waiting, never as analysed', () => {
     const { status, scheduler } = liveStatus(base, {
       refusal: () => 'live analysis off',
