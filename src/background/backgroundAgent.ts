@@ -39,6 +39,7 @@ import {
 import { RequestTimeline } from '@/background/scheduler/timeline';
 import { BackgroundStatus } from '@/background/status/backgroundStatus';
 import { BackgroundStatusPanel } from '@/background/status/statusPanel';
+import type { PendingAnnotation } from '@/comment/pendingAnnotation';
 import { findAdrs, type AdrSummary } from '@/context/findAdrs';
 import {
   callClaude,
@@ -148,7 +149,17 @@ function messageOf(error: unknown): string {
 }
 
 /** Composition root for the Background Agent; every piece it creates is disposed with the extension. */
-export function startBackgroundAgent(context: vscode.ExtensionContext): void {
+export interface BackgroundAgentOptions {
+  /** Card 17: the labeling UI's controller, shared with the manual command. */
+  readonly annotations: PendingAnnotation;
+}
+
+export function startBackgroundAgent(
+  context: vscode.ExtensionContext,
+  options: BackgroundAgentOptions,
+): void {
+  // Card 17: suggestions preview through the same controller as the manual command.
+  const { annotations } = options;
   const channel = vscode.window.createOutputChannel(
     'Technical Credit (Background)',
   );

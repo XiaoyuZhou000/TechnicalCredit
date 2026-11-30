@@ -1,21 +1,24 @@
 import * as vscode from 'vscode';
 
-interface Pending {
-  id: string;
-  uri: vscode.Uri;
-  /** Range covering the inserted comment lines. */
-  range: vscode.Range;
-}
+import {
+  PendingPreviews,
+  type LineRange,
+  type PendingChange,
+  type PendingItem,
+  type PendingResolution,
+} from '@/comment/pendingPreviews';
 
 /**
  * Tracks in-flight TC annotation previews and surfaces Accept / Dismiss CodeLenses
  * above each one. Previewed comments are real inserted text marked as pending via a
  * dimmed decoration: Accept keeps the text and clears styling, Dismiss deletes the lines.
+ * Card 17: which lines belong to which preview is decided by the vscode-free `PendingPreviews`
+ * model; this class only edits the document and draws the result.
  */
 export class PendingAnnotation
   implements vscode.CodeLensProvider, vscode.Disposable
 {
-  private pendingItems: Pending[] = [];
+  private readonly previews = new PendingPreviews();
   private readonly decoration: vscode.TextEditorDecorationType;
   private readonly changed = new vscode.EventEmitter<void>();
 
@@ -32,18 +35,26 @@ export class PendingAnnotation
     });
   }
 
+  /** Card 17: a preview was accepted or dismissed. Returns the unsubscribe. */
+  onDidResolve(listener: (resolution: PendingResolution) => void): () => void {
+    return this.previews.onResolved(listener);
+  }
+
+  /** Card 17: a file's number of pending previews changed. Returns the unsubscribe. */
+  onDidChangePending(listener: (change: PendingChange) => void): () => void {
+    return this.previews.onPending(listener);
+  }
+
   /**
    * Inserts all comment texts above the given line in a single edit, stacking them
-   * in order. Each annotation gets its own Accept / Dismiss CodeLens.
+   * in order. Each annotation gets its own Accept / Dismiss CodeLens. Returns their ids.
    */
   async previewAll(
     editor: vscode.TextEditor,
     texts: string[],
     insertLine: number,
-  ): Promise<void> {
-    if (this.pendingItems.length > 0) {
-      await this.dismissAll();
-    }
+  ): Promise<readonly string[]> {
+    await this.dismissAll();
 
     await editor.edit((builder) => {
       builder.insert(
@@ -52,130 +63,100 @@ export class PendingAnnotation
       );
     });
 
-    let rangeStart = insertLine;
+    const ranges: LineRange[] = [];
+    let start = insertLine;
     for (const text of texts) {
-      const lines = text.split('\n');
-      const range = new vscode.Range(
-        rangeStart,
-        0,
-        rangeStart + lines.length - 1,
-        lines[lines.length - 1].length,
-      );
-      this.pendingItems.push({
-        id: crypto.randomUUID(),
-        uri: editor.document.uri,
-        range,
-      });
-      rangeStart += lines.length;
+      const count = text.split('\n').length;
+      ranges.push({ start, end: start + count - 1 });
+      start += count;
     }
+    const ids = this.previews.add(editor.document.uri.toString(), ranges);
 
     this.refreshDecorations();
     this.changed.fire();
+    return ids;
   }
 
   /** ACCEPT: Keeps the annotation text, removes the pending styling. */
   accept(id: string): void {
-    this.pendingItems = this.pendingItems.filter((p) => p.id !== id);
+    if (this.previews.accept(id) === undefined) {
+      return;
+    }
     this.refreshDecorations();
     this.changed.fire();
   }
 
-  /** DISMISS: Deletes the annotation text and updates ranges of subsequent items. */
+  /** DISMISS: Deletes the annotation text; later items in the same file move up. */
   async dismiss(id: string): Promise<void> {
-    const index = this.pendingItems.findIndex((p) => p.id === id);
-    const item = this.pendingItems[index];
-    if (!item) {
+    const dismissed = this.previews.dismiss(id);
+    if (dismissed === undefined) {
       return;
     }
-
-    const edit = new vscode.WorkspaceEdit();
-    edit.delete(
-      item.uri,
-      new vscode.Range(
-        new vscode.Position(item.range.start.line, 0),
-        new vscode.Position(item.range.end.line + 1, 0),
-      ),
-    );
-    await vscode.workspace.applyEdit(edit);
-
-    const deletedLineCount = item.range.end.line - item.range.start.line + 1;
-    this.pendingItems.splice(index, 1);
-
-    // Shift ranges of items that were below the deleted one
-    for (let i = index; i < this.pendingItems.length; i++) {
-      const p = this.pendingItems[i];
-      this.pendingItems[i] = {
-        ...p,
-        range: new vscode.Range(
-          p.range.start.line - deletedLineCount,
-          p.range.start.character,
-          p.range.end.line - deletedLineCount,
-          p.range.end.character,
-        ),
-      };
-    }
-
+    await this.deleteLines([dismissed.item]);
     this.refreshDecorations();
     this.changed.fire();
   }
 
-  /** Discards all pending annotations. */
+  /** Discards all pending annotations, in every file. */
   async dismissAll(): Promise<void> {
-    if (this.pendingItems.length === 0) {
+    const all = this.previews.all();
+    if (all.length === 0) {
       return;
     }
-
-    const edit = new vscode.WorkspaceEdit();
-    for (const item of [...this.pendingItems].reverse()) {
-      edit.delete(
-        item.uri,
-        new vscode.Range(
-          new vscode.Position(item.range.start.line, 0),
-          new vscode.Position(item.range.end.line + 1, 0),
-        ),
-      );
+    for (const uri of new Set(all.map((item) => item.uri))) {
+      this.previews.dismissFile(uri);
     }
-    await vscode.workspace.applyEdit(edit);
-
-    this.pendingItems = [];
+    await this.deleteLines(all);
     this.refreshDecorations();
     this.changed.fire();
   }
 
   provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
-    return this.pendingItems
-      .map((p) => ({ p }))
-      .filter(({ p }) => p.uri.toString() === document.uri.toString())
-      .flatMap(({ p }) => {
-        const anchor = new vscode.Range(p.range.start, p.range.start);
-        return [
-          new vscode.CodeLens(anchor, {
-            title: '$(check) Accept',
-            command: 'technicalcredit.acceptTCComment',
-            arguments: [p.id],
-          }),
-          new vscode.CodeLens(anchor, {
-            title: '$(x) Dismiss',
-            command: 'technicalcredit.dismissTCComment',
-            arguments: [p.id],
-          }),
-        ];
-      });
+    return this.previews.itemsFor(document.uri.toString()).flatMap((item) => {
+      const anchor = new vscode.Range(item.start, 0, item.start, 0);
+      return [
+        new vscode.CodeLens(anchor, {
+          title: '$(check) Accept',
+          command: 'technicalcredit.acceptTCComment',
+          arguments: [item.id],
+        }),
+        new vscode.CodeLens(anchor, {
+          title: '$(x) Dismiss',
+          command: 'technicalcredit.dismissTCComment',
+          arguments: [item.id],
+        }),
+      ];
+    });
+  }
+
+  dispose(): void {
+    this.decoration.dispose();
+    this.changed.dispose();
+  }
+
+  /** Deletes each item's whole lines, bottom first so earlier positions stay valid. */
+  private async deleteLines(items: readonly PendingItem[]): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
+    const edit = new vscode.WorkspaceEdit();
+    for (const item of [...items].sort((a, b) => b.start - a.start)) {
+      edit.delete(
+        vscode.Uri.parse(item.uri),
+        new vscode.Range(item.start, 0, item.end + 1, 0),
+      );
+    }
+    await vscode.workspace.applyEdit(edit);
   }
 
   private refreshDecorations(): void {
     for (const editor of vscode.window.visibleTextEditors) {
       editor.setDecorations(
         this.decoration,
-        this.pendingItems
-          .filter((p) => p.uri.toString() === editor.document.uri.toString())
-          .map((p) => p.range),
+        this.previews
+          .itemsFor(editor.document.uri.toString())
+          .map((item) => new vscode.Range(item.start, 0, item.end, 0)),
       );
     }
-  }
-
-  dispose(): void {
-    this.decoration.dispose();
-    this.changed.dispose();
   }
 }
