@@ -8,8 +8,16 @@ import {
   extractEnumMetrics,
   extractInterfaceMetrics,
 } from './extractors';
+import { outlineOf, type OutlineResult } from './outline';
 
 export type { ConstructMetrics } from './types';
+export type {
+  DeclarationKind,
+  ImportKind,
+  OutlineDeclaration,
+  OutlineImport,
+  OutlineResult,
+} from './outline';
 
 let _parserPromise: Promise<Parser> | null = null;
 
@@ -158,6 +166,32 @@ export async function extractTopLevel(
   } catch (e) {
     console.error(
       'construct enumeration failed:',
+      e instanceof Error ? e.message : String(e),
+    );
+    return { ok: false };
+  }
+}
+
+/**
+ * Card 19: the package, imports and top-level declarations the workspace index records, from one
+ * parse of the original text. The tree is freed afterwards. Never throws; a parser problem gives
+ * `{ ok: false }`.
+ */
+export async function extractOutline(source: string): Promise<OutlineResult> {
+  try {
+    const parser = await getParser();
+    const tree = parser.parse(source);
+    if (!tree) {
+      return { ok: false };
+    }
+    try {
+      return outlineOf(tree.rootNode);
+    } finally {
+      tree.delete();
+    }
+  } catch (e) {
+    console.error(
+      'outline extraction failed:',
       e instanceof Error ? e.message : String(e),
     );
     return { ok: false };
