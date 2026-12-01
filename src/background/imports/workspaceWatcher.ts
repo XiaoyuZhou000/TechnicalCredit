@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 
-import { MAX_INDEXED_FILES } from '@/background/imports/skipRules';
+import { isUnder, MAX_INDEXED_FILES } from '@/background/imports/skipRules';
 import type { DiskReader } from '@/background/imports/types';
 import type { WorkspaceIndex } from '@/background/imports/workspaceIndex';
 
@@ -76,34 +76,51 @@ export function startWorkspaceWatcher(
     }
   };
 
-  /** A created Java file, or a folder moved in (reported as one event), honouring `files.exclude`. */
+  /**
+   * A created Java file, or a folder moved in (reported as one event). It is checked against every
+   * workspace folder that contains it, not just the innermost one, so each folder's own
+   * `files.exclude` decides whether that folder reports it; the index hands a file over only to a
+   * folder that did (PR #26 review).
+   */
   const created = async (uri: vscode.Uri): Promise<void> => {
-    const folder = vscode.workspace.getWorkspaceFolder(uri);
-    if (folder === undefined || uri.scheme !== 'file') {
+    if (uri.scheme !== 'file') {
       return;
     }
-    const relative = vscode.workspace.asRelativePath(uri, false);
-    if (isJava(uri)) {
-      const found = await javaFilesUnder(folder, relative, 1);
-      if (!stopped && found.length > 0) {
-        index.fileCreated(folder.uri.toString(), uri.toString());
-      }
-      return;
-    }
-    const stat = await vscode.workspace.fs.stat(uri);
-    if ((stat.type & vscode.FileType.Directory) === 0) {
-      return;
-    }
-    const found = await javaFilesUnder(
-      folder,
-      `${relative}/**/*.java`,
-      MAX_INDEXED_FILES + 1,
+    const containing = (vscode.workspace.workspaceFolders ?? []).filter(
+      (folder) =>
+        // Compared as strings, as the index stores them; `toString` normalises the drive letter.
+        folder.uri.scheme === 'file' &&
+        isUnder(folder.uri.toString(), uri.toString()) &&
+        folder.uri.toString() !== uri.toString(),
     );
-    if (stopped) {
+    if (containing.length === 0) {
       return;
     }
-    for (const file of found.filter(isJava)) {
-      index.fileCreated(folder.uri.toString(), file.toString());
+    const directory =
+      !isJava(uri) &&
+      ((await vscode.workspace.fs.stat(uri)).type &
+        vscode.FileType.Directory) !==
+        0;
+    if (!isJava(uri) && !directory) {
+      return;
+    }
+    for (const folder of containing) {
+      const relative = uri.path.slice(
+        folder.uri.path.replace(/\/$/, '').length + 1,
+      );
+      const found = directory
+        ? await javaFilesUnder(
+            folder,
+            `${relative}/**/*.java`,
+            MAX_INDEXED_FILES + 1,
+          )
+        : await javaFilesUnder(folder, relative, 1);
+      if (stopped) {
+        return;
+      }
+      for (const file of found.filter(isJava)) {
+        index.fileCreated(folder.uri.toString(), file.toString());
+      }
     }
   };
 

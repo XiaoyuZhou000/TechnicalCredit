@@ -114,6 +114,11 @@ export class WorkspaceIndex implements SnapshotSink {
    * VS Code allows nested workspace folders and a parent's scan lists the child's files too.
    */
   private readonly owners = new Map<string, string>();
+  /**
+   * The open workspace folders whose own discovery reported each file. `findFiles` applies each
+   * folder's `files.exclude`, so a folder that never reported a file excludes it (PR #26 review).
+   */
+  private readonly reporters = new Map<string, Set<string>>();
   private resolutions = new Map<string, readonly Resolution[]>();
   private importers = new Map<string, readonly string[]>();
   private readonly summaries = new Map<string, string>();
@@ -196,6 +201,7 @@ export class WorkspaceIndex implements SnapshotSink {
       this.truncatedFolders.delete(workspaceId);
     }
     for (const uri of sorted(uris)) {
+      this.report(uri, workspaceId);
       this.scan.push({ kind: 'file', workspaceId, uri });
     }
     this.scan.push({ kind: 'end' });
@@ -211,6 +217,7 @@ export class WorkspaceIndex implements SnapshotSink {
     ) {
       return;
     }
+    this.report(uri, workspaceId);
     const owner = this.admit(workspaceId, uri);
     if (owner !== undefined) {
       this.enqueue(uri, { kind: 'disk', workspaceId: owner });
@@ -263,27 +270,39 @@ export class WorkspaceIndex implements SnapshotSink {
       }
     }
     this.folders.delete(workspaceId);
+    for (const [uri, folders] of this.reporters) {
+      folders.delete(workspaceId);
+      if (folders.size === 0) {
+        this.reporters.delete(uri);
+      }
+    }
     // Only the files this folder owns; a nested folder that stays open keeps its own. A file
-    // still inside another open folder passes to the innermost one (PR #26 review), unless that
-    // folder's skip list excludes it. Anything else leaves, and the removal bumps its generation,
-    // so a read or parse already in flight is dropped.
+    // passes to the innermost remaining folder whose own discovery reported it, so that folder's
+    // `files.exclude` and skip list both still apply (PR #26 review). An open file stays with the
+    // innermost folder containing it, as open documents always do. Anything else leaves, counted
+    // as excluded when a remaining folder contains it, and the removal bumps its generation, so a
+    // read or parse already in flight is dropped.
     const owned = [...this.owners]
       .filter(([, owner]) => owner === workspaceId)
       .map(([uri]) => uri);
     for (const uri of owned) {
-      const heir = this.heirFor(uri);
-      const open = this.files.get(uri)?.open === true;
-      if (heir !== undefined && (open || !isInSkippedFolder(heir, uri))) {
-        this.transfer(uri, heir);
+      const containing = this.innermost(uri, this.folders);
+      const reporter = this.innermost(uri, this.reporters.get(uri) ?? []);
+      if (this.files.get(uri)?.open === true && containing !== undefined) {
+        this.transfer(uri, containing);
+        continue;
+      }
+      if (reporter !== undefined && !isInSkippedFolder(reporter, uri)) {
+        this.transfer(uri, reporter);
         continue;
       }
       this.admitted.delete(uri);
       this.skipped.delete(uri);
       this.enqueue(
         uri,
-        heir === undefined
+        containing === undefined
           ? { kind: 'remove' }
-          : { kind: 'remove', excludedBy: heir },
+          : { kind: 'remove', excludedBy: containing },
       );
     }
   }
@@ -417,18 +436,28 @@ export class WorkspaceIndex implements SnapshotSink {
     }
   }
 
-  /** The innermost open workspace folder that contains `uri`, if any. */
-  private heirFor(uri: string): string | undefined {
-    let heir: string | undefined;
-    for (const folder of this.folders) {
+  /** The innermost open folder among `candidates` that contains `uri`, if any. */
+  private innermost(
+    uri: string,
+    candidates: Iterable<string>,
+  ): string | undefined {
+    let found: string | undefined;
+    for (const folder of candidates) {
       if (
+        this.folders.has(folder) &&
         isUnder(folder, uri) &&
-        (heir === undefined || folder.length > heir.length)
+        (found === undefined || folder.length > found.length)
       ) {
-        heir = folder;
+        found = folder;
       }
     }
-    return heir;
+    return found;
+  }
+
+  private report(uri: string, workspaceId: string): void {
+    const folders = this.reporters.get(uri) ?? new Set<string>();
+    folders.add(workspaceId);
+    this.reporters.set(uri, folders);
   }
 
   /** Ownership changes without the text changing: no re-read and no parse. */
@@ -455,6 +484,7 @@ export class WorkspaceIndex implements SnapshotSink {
     this.admitted.delete(uri);
     this.skipped.delete(uri);
     this.owners.delete(uri);
+    this.reporters.delete(uri);
   }
 
   private kick(): void {

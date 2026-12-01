@@ -341,7 +341,7 @@ describe('US4 workspace folder removal (PR #26 review)', () => {
       const { index } = makeIndex(
         memoryDisk({ [generated]: javaFile({ pkg: 'g', types: ['G'] }) }),
       );
-      index.folderScanned(ROOT, [], false);
+      index.folderScanned(ROOT, [generated], false);
       index.folderScanned(TARGET, [generated], false);
       await index.settled();
       expect(index.entryOf(generated)?.workspaceId).toBe(TARGET);
@@ -352,6 +352,53 @@ describe('US4 workspace folder removal (PR #26 review)', () => {
       index.folderRemoved(ROOT);
       await index.settled();
       expect(index.status().skipped.excluded).toBe(0);
+    });
+
+    it('drops a handed-over file the parent’s own discovery never reported, as its files.exclude would', async () => {
+      const CUSTOM = `${ROOT}/custom`;
+      const q = `${CUSTOM}/p/Q.java`;
+      const { index } = makeIndex(memoryDisk({ [q]: QB }));
+      index.submit(snapshot(A2, IMPORTS_Q, { root: ROOT2 }));
+      index.folderScanned(ROOT, [], false); // the parent excludes custom/**
+      index.folderScanned(CUSTOM, [q], false);
+      await index.settled();
+      expect(outcomes(index, A2)).toEqual([['p.Q', 'resolved', q]]);
+      index.folderRemoved(CUSTOM);
+      await index.settled();
+      expect(index.entryOf(q)).toBeUndefined();
+      expect(outcomes(index, A2)).toEqual([['p.Q', 'external', null]]);
+      expect(index.status().skipped.excluded).toBe(1);
+    });
+
+    it('hands over a file created later once both folders have admitted it', async () => {
+      const disk = memoryDisk();
+      const { index } = makeIndex(disk);
+      index.submit(snapshot(A2, IMPORTS_Q, { root: ROOT2 }));
+      index.folderScanned(ROOT, [], false);
+      index.folderScanned(SUB, [], false);
+      await index.settled();
+      disk.files.set(nested, QB);
+      index.fileCreated(SUB, nested);
+      index.fileCreated(ROOT, nested);
+      await index.settled();
+      expect(index.entryOf(nested)?.workspaceId).toBe(SUB);
+      index.folderRemoved(SUB);
+      await index.settled();
+      expect(index.entryOf(nested)?.workspaceId).toBe(ROOT);
+      expect(outcomes(index, A2)).toEqual([['p.Q', 'resolved', nested]]);
+    });
+
+    it('keeps an open file through a hand-over even if no remaining folder reported it', async () => {
+      const CUSTOM = `${ROOT}/custom`;
+      const q = `${CUSTOM}/p/Q.java`;
+      const { index } = makeIndex(memoryDisk({ [q]: QB }));
+      index.folderScanned(ROOT, [], false);
+      index.folderScanned(CUSTOM, [q], false);
+      index.submit(snapshot(q, QB, { root: CUSTOM }));
+      await index.settled();
+      index.folderRemoved(CUSTOM);
+      await index.settled();
+      expect(index.entryOf(q)?.workspaceId).toBe(ROOT);
     });
   });
 });
