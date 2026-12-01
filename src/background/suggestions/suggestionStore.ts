@@ -1,6 +1,7 @@
 import type { DetectorFinding } from '@/background/detector/detector';
 import type { DeliveredResult } from '@/background/scheduler/scheduler';
 import type { TypeIdentity } from '@/background/suggestions/typeKeys';
+import type { AnalysisScope } from '@/context/dependencyContext/types';
 
 /** For each finding line, an identity for that type's own code; see `typeKeys.ts`. */
 export type TypeKeys = (
@@ -39,6 +40,8 @@ interface StoredResult {
   readonly detectorVersion: string;
   readonly findings: readonly DetectorFinding[];
   readonly typeKeys: ReadonlyMap<number, TypeIdentity>;
+  /** Card 20: computed with one-hop context, so current only under one-hop scope. */
+  readonly withContext: boolean;
 }
 
 const noKeys: TypeKeys = () => Promise.resolve(new Map());
@@ -61,6 +64,7 @@ function handledKey(
  */
 export class SuggestionStore {
   private readonly typeKeys: TypeKeys;
+  private readonly scope: () => AnalysisScope;
   private readonly results = new Map<string, StoredResult>();
   /** The newest delivery per file, so a slower older one can't overwrite it. */
   private readonly latest = new Map<string, number>();
@@ -72,8 +76,15 @@ export class SuggestionStore {
   private deliveries = 0;
   private disposed = false;
 
-  constructor(options: { readonly typeKeys?: TypeKeys } = {}) {
+  constructor(
+    options: {
+      readonly typeKeys?: TypeKeys;
+      /** Card 20: the analysis scope now; read on every query, never cached. */
+      readonly scope?: () => AnalysisScope;
+    } = {},
+  ) {
     this.typeKeys = options.typeKeys ?? noKeys;
+    this.scope = options.scope ?? (() => 'currentFile');
   }
 
   async deliver(delivery: DeliveredResult): Promise<void> {
@@ -97,6 +108,7 @@ export class SuggestionStore {
       detectorVersion: delivery.detectorVersion,
       findings: delivery.findings,
       typeKeys: keys,
+      withContext: delivery.withContext === true,
     });
     this.notify();
   }
@@ -202,7 +214,9 @@ export class SuggestionStore {
     if (
       stored === undefined ||
       stored.contentHash !== query.contentHash ||
-      stored.detectorVersion !== query.detectorVersion
+      stored.detectorVersion !== query.detectorVersion ||
+      // Card 20 (FR-025): a result computed with context isn't shown outside one-hop scope.
+      (stored.withContext && this.scope() !== 'oneHopImports')
     ) {
       return undefined;
     }
