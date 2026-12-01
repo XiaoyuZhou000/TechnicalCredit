@@ -105,6 +105,11 @@ export class WorkspaceIndex implements SnapshotSink {
   private readonly skipped = new Map<string, SkipReason>();
   /** Disk files admitted by discovery, for the `maxFiles` bound. */
   private readonly admitted = new Set<string>();
+  /**
+   * Each recorded file's owning workspace folder: the innermost one that reported it, because
+   * VS Code allows nested workspace folders and a parent's scan lists the child's files too.
+   */
+  private readonly owners = new Map<string, string>();
   private resolutions = new Map<string, readonly Resolution[]>();
   private importers = new Map<string, readonly string[]>();
   private readonly summaries = new Map<string, string>();
@@ -140,6 +145,7 @@ export class WorkspaceIndex implements SnapshotSink {
       }
       return;
     }
+    this.claim(snapshot.fileUri, snapshot.workspaceId);
     this.enqueue(snapshot.fileUri, { kind: 'snapshot', snapshot });
   }
 
@@ -153,11 +159,14 @@ export class WorkspaceIndex implements SnapshotSink {
     }
     // Unsaved edits are gone: the file returns to its disk version, unless it lives in a
     // skipped folder, which only an open document can be indexed from.
-    const work: Work =
-      notice.workspaceId === NO_WORKSPACE_ID ||
-      isInSkippedFolder(notice.workspaceId, notice.fileUri)
-        ? { kind: 'remove' }
-        : { kind: 'disk', workspaceId: notice.workspaceId };
+    if (notice.workspaceId === NO_WORKSPACE_ID) {
+      this.enqueue(notice.fileUri, { kind: 'remove' });
+      return;
+    }
+    const owner = this.claim(notice.fileUri, notice.workspaceId);
+    const work: Work = isInSkippedFolder(owner, notice.fileUri)
+      ? { kind: 'remove' }
+      : { kind: 'disk', workspaceId: owner };
     this.enqueue(notice.fileUri, work);
   }
 
@@ -194,8 +203,9 @@ export class WorkspaceIndex implements SnapshotSink {
     ) {
       return;
     }
-    if (this.admit(workspaceId, uri)) {
-      this.enqueue(uri, { kind: 'disk', workspaceId });
+    const owner = this.admit(workspaceId, uri);
+    if (owner !== undefined) {
+      this.enqueue(uri, { kind: 'disk', workspaceId: owner });
     }
   }
 
@@ -244,31 +254,15 @@ export class WorkspaceIndex implements SnapshotSink {
         this.scan.splice(i, 1);
       }
     }
-    // Every known file under the folder, entry or not: a removal bumps its generation, so a read
-    // or parse already in flight for it is dropped when it settles.
-    const uris = new Set<string>();
-    for (const [uri, entry] of this.entries) {
-      if (entry.workspaceId === workspaceId) {
-        uris.add(uri);
-      }
-    }
-    for (const uri of this.files.keys()) {
-      if (isUnder(workspaceId, uri)) {
-        uris.add(uri);
-      }
-    }
-    for (const uri of uris) {
+    // Every file the folder owns, entry or not, but never one a nested folder that stays open
+    // owns. A removal bumps its generation, so a read or parse already in flight is dropped.
+    const owned = [...this.owners]
+      .filter(([, owner]) => owner === workspaceId)
+      .map(([uri]) => uri);
+    for (const uri of owned) {
+      this.admitted.delete(uri);
+      this.skipped.delete(uri);
       this.enqueue(uri, { kind: 'remove' });
-    }
-    for (const uri of [...this.admitted]) {
-      if (isUnder(workspaceId, uri)) {
-        this.admitted.delete(uri);
-      }
-    }
-    for (const uri of [...this.skipped.keys()]) {
-      if (isUnder(workspaceId, uri)) {
-        this.skipped.delete(uri);
-      }
     }
   }
 
@@ -366,17 +360,39 @@ export class WorkspaceIndex implements SnapshotSink {
   }
 
   /** Disk discovery: the skip list and the file-count bound, counted per file. */
-  private admit(workspaceId: string, uri: string): boolean {
-    if (isInSkippedFolder(workspaceId, uri)) {
+  /** Returns the file's owning folder when admitted, `undefined` when it was skipped. */
+  private admit(workspaceId: string, uri: string): string | undefined {
+    const owner = this.claim(uri, workspaceId);
+    if (isInSkippedFolder(owner, uri)) {
       this.skipped.set(uri, 'excluded');
-      return false;
+      return undefined;
     }
     if (!this.admitted.has(uri) && this.admitted.size >= this.maxFiles) {
       this.skipped.set(uri, 'fileLimit');
-      return false;
+      return undefined;
     }
     this.admitted.add(uri);
-    return true;
+    return owner;
+  }
+
+  /** Records `workspaceId` as the file's owner unless a folder nested inside it already is. */
+  private claim(uri: string, workspaceId: string): string {
+    const current = this.owners.get(uri);
+    const owner =
+      current !== undefined &&
+      current.length > workspaceId.length &&
+      isUnder(current, uri)
+        ? current
+        : workspaceId;
+    this.owners.set(uri, owner);
+    return owner;
+  }
+
+  /** A file left the index for good: forget everything recorded about it. */
+  private forget(uri: string): void {
+    this.admitted.delete(uri);
+    this.skipped.delete(uri);
+    this.owners.delete(uri);
   }
 
   private kick(): void {
@@ -437,10 +453,11 @@ export class WorkspaceIndex implements SnapshotSink {
     if (state?.open === true || state?.pending !== undefined) {
       return; // an open document or a newer live event wins
     }
-    if (
-      this.removedFolders.has(item.workspaceId) ||
-      !this.admit(item.workspaceId, item.uri)
-    ) {
+    if (this.removedFolders.has(item.workspaceId)) {
+      return;
+    }
+    const owner = this.admit(item.workspaceId, item.uri);
+    if (owner === undefined) {
       return;
     }
     const fresh: FileState = state ?? {
@@ -451,7 +468,7 @@ export class WorkspaceIndex implements SnapshotSink {
     fresh.generation++;
     this.files.set(item.uri, fresh);
     await this.guarded(item.uri, () =>
-      this.indexDisk(item.uri, item.workspaceId, fresh.generation),
+      this.indexDisk(item.uri, owner, fresh.generation),
     );
   }
 
@@ -465,8 +482,7 @@ export class WorkspaceIndex implements SnapshotSink {
     const generation = state.generation;
     await this.guarded(uri, async () => {
       if (work.kind === 'remove') {
-        this.admitted.delete(uri);
-        this.skipped.delete(uri);
+        this.forget(uri);
         this.files.delete(uri);
         this.apply(uri, undefined);
       } else if (work.kind === 'disk') {
@@ -517,7 +533,7 @@ export class WorkspaceIndex implements SnapshotSink {
       uri,
       this.entryFrom(outline, previous, {
         uri,
-        workspaceId: snapshot.workspaceId,
+        workspaceId: this.owners.get(uri) ?? snapshot.workspaceId,
         source: 'open',
         documentVersion: snapshot.version,
         contentHash,
@@ -535,8 +551,7 @@ export class WorkspaceIndex implements SnapshotSink {
       return;
     }
     if (size === undefined) {
-      this.admitted.delete(uri);
-      this.skipped.delete(uri);
+      this.forget(uri);
       this.apply(uri, undefined); // gone from disk
       return;
     }
@@ -795,7 +810,13 @@ export class WorkspaceIndex implements SnapshotSink {
 
   private *knownUris(): Iterable<string> {
     const seen = new Set<string>();
-    for (const uri of [...this.entries.keys(), ...this.files.keys()]) {
+    // Skipped files have no state or entry, but a delete must still clear their records.
+    for (const uri of [
+      ...this.entries.keys(),
+      ...this.files.keys(),
+      ...this.skipped.keys(),
+      ...this.admitted,
+    ]) {
       if (!seen.has(uri)) {
         seen.add(uri);
         yield uri;

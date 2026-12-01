@@ -283,4 +283,23 @@ describe('US4 workspace folder removal (PR #26 review)', () => {
     await index.settled();
     expect(index.status().complete).toBe(true);
   });
+
+  it('keeps the files of a nested workspace folder when its parent is removed', async () => {
+    const SUB = `${ROOT}/sub`;
+    const nested = `${SUB}/p/Q.java`;
+    const { index } = makeIndex(memoryDisk({ [nested]: QB }));
+    index.submit(snapshot(A2, IMPORTS_Q, { root: ROOT2 }));
+    // The parent's scan lists the nested folder's files too; the nested folder owns them.
+    index.folderScanned(SUB, [nested], false);
+    index.folderScanned(ROOT, [nested], false);
+    await index.settled();
+    expect(index.entryOf(nested)?.workspaceId).toBe(SUB);
+    index.folderRemoved(ROOT);
+    await index.settled();
+    expect(index.entryOf(nested)?.workspaceId).toBe(SUB);
+    expect(outcomes(index, A2)).toEqual([['p.Q', 'resolved', nested]]);
+    index.folderRemoved(SUB);
+    await index.settled();
+    expect(index.entryOf(nested)).toBeUndefined();
+  });
 });

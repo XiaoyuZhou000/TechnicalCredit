@@ -176,4 +176,49 @@ describe('US6 bounds', () => {
       skipped: { fileLimit: 0 },
     });
   });
+
+  it('keeps a nested folder’s skip records and bound share when its parent is removed', async () => {
+    const SUB = `${ROOT}/sub`;
+    const big = `${SUB}/p/Big.java`;
+    const disk = memoryDisk({ [big]: javaFile({ pkg: 'p', types: ['Big'] }) });
+    disk.sizes.set(big, 600 * 1024);
+    const { index } = makeIndex(disk, { maxFiles: 1 });
+    index.folderScanned(SUB, [big], false);
+    await index.settled();
+    index.folderRemoved(ROOT);
+    index.fileCreated(ROOT2, fileUri('q/New.java', ROOT2));
+    await index.settled();
+    expect(index.status().skipped).toMatchObject({ tooLarge: 1, fileLimit: 1 });
+  });
+
+  it('clears the skip record of a deleted file that only the bound kept out (PR #26 review)', async () => {
+    const B = fileUri('p/B.java');
+    const C = fileUri('p/C.java');
+    const disk = memoryDisk({
+      [B]: javaFile({ pkg: 'p', types: ['B'] }),
+      [C]: javaFile({ pkg: 'p', types: ['C'] }),
+    });
+    const { index } = makeIndex(disk, { maxFiles: 1 });
+    index.folderScanned(ROOT, [B], false);
+    await index.settled();
+    index.fileCreated(ROOT, C);
+    await index.settled();
+    expect(index.status()).toMatchObject({
+      complete: false,
+      skipped: { fileLimit: 1 },
+    });
+    disk.files.delete(C);
+    index.removed(C);
+    await index.settled();
+    expect(index.status()).toMatchObject({
+      complete: true,
+      skipped: { fileLimit: 0 },
+    });
+    index.removed(fileUri('p'));
+    await index.settled();
+    expect(index.status()).toMatchObject({
+      indexed: 0,
+      skipped: { fileLimit: 0 },
+    });
+  });
 });
