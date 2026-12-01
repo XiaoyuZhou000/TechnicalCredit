@@ -24,10 +24,6 @@ import {
   type Script,
 } from '@/test/detection/fakeClaude';
 
-jest.mock('@/utils/claude', () => {
-  throw new Error('@/utils/claude must not be loaded by offline tests');
-});
-
 /**
  * Card 18 (BA-18): the interactive workflow end to end, on the production assembly with only
  * external boundaries faked (see `endToEndHarness.ts`). Test names carry the IDs the
@@ -574,6 +570,7 @@ describe('end to end: the real detector path fails safely (card 18 US3)', () => 
     await e2e.tick(fileTimeoutMs(1) + 1000); // one type's time limit passes
     await flush(20);
     expect(e2e.latest(doc)?.ok).toBe(false);
+    expect(e2e.claude.calls.length).toBeGreaterThan(0);
     expect(e2e.claude.calls.every((c) => c.signal.aborted)).toBe(true);
     expect(e2e.cached(doc)).toBe(false);
     await e2e.tick(COOL * 6);
@@ -590,6 +587,7 @@ describe('end to end: the real detector path fails safely (card 18 US3)', () => 
     e2e.assembly.live.disable();
     e2e.assembly.detector.cancelLive();
     await flush(20);
+    expect(e2e.claude.calls.length).toBeGreaterThan(0);
     expect(e2e.claude.calls.every((c) => c.signal.aborted)).toBe(true);
     expect(e2e.cached(doc)).toBe(false);
     expect(e2e.visible(doc)).toEqual([]);

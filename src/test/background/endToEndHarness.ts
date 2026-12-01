@@ -280,8 +280,15 @@ export function startE2E(options: E2EOptions = {}) {
       liveEnabled = enabled;
       assembly.live.changed();
     },
-    open(name: string, text = fixture(name)): E2EDoc {
-      const doc = docs.get(name) ?? new E2EDoc(name, text);
+    /** Opens a document, or re-reports an open one; `text` must match an open document's text. */
+    open(name: string, text?: string): E2EDoc {
+      const open = docs.get(name);
+      if (open !== undefined && text !== undefined && text !== open.getText()) {
+        throw new Error(
+          `${name} is already open with other text: close it first, or edit it`,
+        );
+      }
+      const doc = open ?? new E2EDoc(name, text ?? fixture(name));
       docs.set(name, doc);
       events.opened(doc);
       return doc;
