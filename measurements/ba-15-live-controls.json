@@ -1,0 +1,30 @@
+{
+  "date": "2026-12-01T02:14:14.411Z",
+  "budget": 8,
+  "credential": "present",
+  "steps": [
+    {
+      "name": "four-types",
+      "outcome": "skipped:too-many-types",
+      "requests": 0,
+      "attemptsUsed": 0,
+      "gate": "open"
+    },
+    {
+      "name": "one-type",
+      "outcome": "done 4 findings",
+      "requests": 8,
+      "attemptsUsed": 1,
+      "gate": "limit"
+    },
+    {
+      "name": "over-limit",
+      "outcome": "skipped:live-disabled",
+      "requests": 0,
+      "attemptsUsed": 1,
+      "gate": "limit"
+    }
+  ],
+  "requests": 8,
+  "refused": 0
+}

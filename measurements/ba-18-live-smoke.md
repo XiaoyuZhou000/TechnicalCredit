@@ -1,10 +1,9 @@
 # BA-18 real-call smoke test
 
-**Status**: blocked (2026-11-30). No course-provided Claude credential or permission to use it yet.
-This result is reported separately from the offline verdict (`npm test`), which doesn't depend on
-it.
+**Status**: passed (2026-12-01 UTC). This result is reported separately from the offline verdict
+(`npm test`), which doesn't depend on it.
 
-## What will run
+## What runs
 
 Card 15's bounded run, reused rather than a second live client (constitution V):
 
@@ -26,17 +25,21 @@ metadata only.
 Without a key it sends nothing and says so: "no API key configured; 0 requests sent (missing-key
 path)". That path is proven offline by `src/test/measurement/liveControls.test.ts`.
 
-## Record (fill in when it runs)
+## Record
 
-| Field              | Value                       |
-| ------------------ | --------------------------- |
-| Date               | —                           |
-| Commit             | —                           |
-| Approved budget    | —                           |
-| Credential state   | present / missing / invalid |
-| Requests sent      | —                           |
-| Steps and outcome  | —                           |
-| Error kind, if any | —                           |
-| Status             | blocked                     |
+| Field              | Value                                                                     |
+| ------------------ | ------------------------------------------------------------------------- |
+| Date               | 2026-12-01T02:14:14Z                                                      |
+| Commit             | `16c4eeb`                                                                 |
+| Approved budget    | 8                                                                         |
+| Credential state   | present                                                                   |
+| Requests sent      | 8                                                                         |
+| Steps and outcome  | four-types: `skipped:too-many-types`, 0 requests, 0 attempts, gate `open` |
+|                    | one-type: `done 4 findings`, 8 requests, 1 attempt, gate `limit`          |
+|                    | over-limit: `skipped:live-disabled`, 0 requests, 1 attempt, gate `limit`  |
+| Error kind, if any | none                                                                      |
+| Status             | passed                                                                    |
+
+The full record is `measurements/ba-15-live-controls.json`.
 
 Never record the key, prompts or source text here.

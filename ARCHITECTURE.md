@@ -140,9 +140,9 @@ The VS Code adapters the fake editor stands in for are `PendingAnnotation` (its 
 | Existing manual-command regression tests                                        | `detection/manualAnalyse.test.ts` (33 snapshots, `--ci`), `backgroundParity.test.ts`, `detectTechnicalCredit.test.ts`, `validateAnswer.test.ts`                           | existing      |
 | Live tests kept out of the default command                                      | `offlineGuard.test.ts` › leaves the billed heuristic tests out of the default run and loads no .env                                                                       | new           |
 | AC-1: offline suite passes without credential or network, no real API call      | `npm test` with `ANTHROPIC_API_KEY` unset; `offlineGuard.test.ts`                                                                                                         | new           |
-| AC-2: Extension Host flow with Preview, Accept, Dismiss and cache reuse         | F5 record below (pending); offline equivalents E2E-02 and E2E-16                                                                                                          | pending       |
+| AC-2: Extension Host flow with Preview, Accept, Dismiss and cache reuse         | F5 record below (passed 2026-11-30); offline equivalents E2E-02 and E2E-16                                                                                                | pending       |
 | AC-3: manual analysis unchanged; no stale or mismatched result displayed        | E2E-40 to E2E-42, the manual regression tests; E2E-24, E2E-31                                                                                                             | new, existing |
-| AC-4: bounded real-call smoke test, reported apart                              | `measurements/ba-18-live-smoke.md` (blocked)                                                                                                                              | pending       |
+| AC-4: bounded real-call smoke test, reported apart                              | `measurements/ba-18-live-smoke.md` (passed, 8/8 requests)                                                                                                                 | pending       |
 
 Undo isolation across files is proven at model level by `pendingPreviews.test.ts` › leaves other files' previews alone; the end-to-end flow can't re-preview a file while its hints are hidden.
 
@@ -154,16 +154,15 @@ Undo isolation across files is proven at model level by `pendingPreviews.test.ts
 4. Click a hint, then **Dismiss**: the file is back to its original text. Click another and **Accept**: the annotation stays.
 5. Close the file without saving and reopen it. The **Technical Credit (Background)** channel shows `cache hit` and no new detector start, and the hints return.
 
-Last recorded result: **pending**. A team member records the date, commit and the metadata-only log lines here.
+Last recorded result: **passed**, 2026-11-30, on `a2709cd` (the next commit changes only step 3's text). The tester reported every step behaving as written. The channel's log lines weren't captured.
 
-**Real-call smoke test.** `measurements/ba-18-live-smoke.md`. Status: **blocked**, because there's no course-provided credential or permission yet. It is reported separately from the offline verdict.
+**Real-call smoke test.** `measurements/ba-18-live-smoke.md`. Status: **passed** on 2026-12-01 (UTC): 8 of an approved 8 requests, and all three steps behaved as expected. It is reported separately from the offline verdict.
 
 **Known limitations and deferred work**
 
 - Known issue 37: an accepted annotation leaves the file unparsable for the real detector, so it shows no suggestions until it parses again. E2E-02 asserts this current behaviour.
 - The F5 check needs a person; nothing automated drives an Extension Host.
-- The smoke test waits for the external credential. The offline verdict doesn't depend on it.
-- Only the prototype heuristic has live fixtures (`npm run test:live`).
+- Only the prototype heuristic has live fixtures (`npm run test:live`). On 2026-12-01 (UTC) its 3 negative tests passed and its 3 positive tests failed. This predates card 18: the tests cast `'prototype'` to `HeuristicCategory`, but it isn't one of the eight categories, so the heuristic prompt reads `undefined` and the expected `category: 'prototype'` is never offered (commit 7f4ad96, "pending heuristics support").
 
 ## Command reference
 
