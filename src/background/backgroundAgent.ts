@@ -10,9 +10,15 @@ import {
   versionProblem,
 } from '@/background/detector/mockDetector';
 import { DetectorVersionTracker } from '@/background/detector/versionTracker';
+import { fanOutSink } from '@/background/events/fanOutSink';
 import { startFileEventMonitor } from '@/background/events/fileEventMonitor';
 import { NO_WORKSPACE_ID } from '@/background/events/fileEvents';
 import { describeSinkError } from '@/background/events/loggingSink';
+import { WorkspaceIndex } from '@/background/imports/workspaceIndex';
+import {
+  createDiskReader,
+  startWorkspaceWatcher,
+} from '@/background/imports/workspaceWatcher';
 import { FileQuotaStore } from '@/background/live/fileQuotaStore';
 import type { Clock } from '@/background/scheduler/clock';
 import { DEFAULT_MAX_CONCURRENT } from '@/background/scheduler/scheduler';
@@ -24,6 +30,7 @@ import {
   SuggestionLens,
 } from '@/comment/suggestionLens';
 import { findAdrs, type AdrSummary } from '@/context/findAdrs';
+import { extractOutline } from '@/context/javaParser';
 import {
   callClaude,
   credentialPresent,
@@ -248,9 +255,23 @@ export function startBackgroundAgent(
     rescan: () => monitor.rescan(),
   });
   tracker.begin();
-  const monitor = startFileEventMonitor(scheduler, (error) =>
-    log(describeSinkError(error)),
+  // Card 19: the workspace import index discovers and never analyses. It exists before the
+  // monitor, whose startup scan forwards synchronously; the scheduler still receives every event
+  // first, and an index error can't keep one from it.
+  const importIndex = new WorkspaceIndex({
+    reader: createDiskReader(),
+    outline: extractOutline,
+    hash: sha256Hex,
+    now: () => realClock.now(),
+    log,
+  });
+  const reportSinkError = (error: unknown): void =>
+    log(describeSinkError(error));
+  const monitor = startFileEventMonitor(
+    fanOutSink([scheduler, importIndex], reportSinkError),
+    reportSinkError,
   );
+  const workspaceWatcher = startWorkspaceWatcher(importIndex, reportSinkError);
   tracker.startupScheduled(monitor.startupCount);
   // A runtime version change (card 11) or detector switch (card 14): the background detector
   // announces, and the tracker rescans the open files.
@@ -368,6 +389,8 @@ export function startBackgroundAgent(
   // channel.
   context.subscriptions.push(
     monitor,
+    workspaceWatcher,
+    { dispose: () => importIndex.dispose() },
     versionSetting,
     showStatus,
     previewSuggestion,

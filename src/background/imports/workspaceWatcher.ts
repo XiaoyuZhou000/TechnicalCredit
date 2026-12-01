@@ -1,0 +1,140 @@
+import * as vscode from 'vscode';
+
+import { MAX_INDEXED_FILES } from '@/background/imports/skipRules';
+import type { DiskReader } from '@/background/imports/types';
+import type { WorkspaceIndex } from '@/background/imports/workspaceIndex';
+
+/** Card 19: reads files that aren't open through VS Code's file system. Never throws. */
+export function createDiskReader(): DiskReader {
+  return {
+    stat: async (uri) => {
+      try {
+        return (await vscode.workspace.fs.stat(vscode.Uri.parse(uri))).size;
+      } catch {
+        return undefined;
+      }
+    },
+    read: async (uri) => {
+      try {
+        const bytes = await vscode.workspace.fs.readFile(vscode.Uri.parse(uri));
+        return Buffer.from(bytes).toString('utf8');
+      } catch {
+        return undefined;
+      }
+    },
+  };
+}
+
+function isJava(uri: vscode.Uri): boolean {
+  return uri.scheme === 'file' && uri.path.endsWith('.java');
+}
+
+/** `undefined` as the exclude makes VS Code apply `files.exclude` (clarification Q1). */
+function javaFilesUnder(
+  folder: vscode.WorkspaceFolder,
+  pattern: string,
+  max: number,
+): Thenable<vscode.Uri[]> {
+  return vscode.workspace.findFiles(
+    new vscode.RelativePattern(folder, pattern),
+    undefined,
+    max,
+  );
+}
+
+/**
+ * Card 19's only VS Code adapter: the initial scan, file-system changes and workspace-folder
+ * changes, turned into the index's plain calls. Document events reach the index through the
+ * file-event monitor instead. The skip list, bounds and every decision stay in the index.
+ */
+export function startWorkspaceWatcher(
+  index: WorkspaceIndex,
+  onError: (error: unknown) => void,
+): vscode.Disposable {
+  let stopped = false;
+
+  const scan = async (
+    folders: readonly vscode.WorkspaceFolder[],
+  ): Promise<void> => {
+    // Every folder is listed before any is reported, so the index can't call itself complete
+    // while another folder's list is still on its way.
+    const listed = await Promise.all(
+      folders.map(async (folder) => ({
+        folder,
+        uris: await javaFilesUnder(folder, '**/*.java', MAX_INDEXED_FILES + 1),
+      })),
+    );
+    if (stopped) {
+      return;
+    }
+    for (const { folder, uris } of listed) {
+      index.folderScanned(
+        folder.uri.toString(),
+        uris.filter(isJava).map((uri) => uri.toString()),
+        uris.length > MAX_INDEXED_FILES,
+      );
+    }
+  };
+
+  /** A created Java file, or a folder moved in (reported as one event), honouring `files.exclude`. */
+  const created = async (uri: vscode.Uri): Promise<void> => {
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    if (folder === undefined || uri.scheme !== 'file') {
+      return;
+    }
+    const relative = vscode.workspace.asRelativePath(uri, false);
+    if (isJava(uri)) {
+      const found = await javaFilesUnder(folder, relative, 1);
+      if (!stopped && found.length > 0) {
+        index.fileCreated(folder.uri.toString(), uri.toString());
+      }
+      return;
+    }
+    const stat = await vscode.workspace.fs.stat(uri);
+    if ((stat.type & vscode.FileType.Directory) === 0) {
+      return;
+    }
+    const found = await javaFilesUnder(
+      folder,
+      `${relative}/**/*.java`,
+      MAX_INDEXED_FILES + 1,
+    );
+    if (stopped) {
+      return;
+    }
+    for (const file of found.filter(isJava)) {
+      index.fileCreated(folder.uri.toString(), file.toString());
+    }
+  };
+
+  const report = (work: Promise<void>): void => {
+    work.catch(onError);
+  };
+
+  const watcher = vscode.workspace.createFileSystemWatcher('**/*');
+  const listeners = [
+    watcher,
+    watcher.onDidCreate((uri) => report(created(uri))),
+    watcher.onDidChange((uri) => {
+      if (isJava(uri)) {
+        index.fileChanged(uri.toString());
+      }
+    }),
+    // A deleted folder arrives as one event for the folder, so every delete removes by prefix.
+    watcher.onDidDelete((uri) => index.removed(uri.toString())),
+    vscode.workspace.onDidChangeWorkspaceFolders((event) => {
+      for (const folder of event.removed) {
+        index.folderRemoved(folder.uri.toString());
+      }
+      report(scan(event.added));
+    }),
+  ];
+
+  report(scan(vscode.workspace.workspaceFolders ?? []));
+
+  return vscode.Disposable.from(...listeners, {
+    dispose: () => {
+      stopped = true;
+    },
+  });
+}
