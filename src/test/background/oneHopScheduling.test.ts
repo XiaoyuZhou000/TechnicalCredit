@@ -161,9 +161,9 @@ describe('the one-hop cache rule (US4)', () => {
     expect(
       lines.some((l) => l.includes('cache bypass (one-hop context) ')),
     ).toBe(true);
-    expect(
-      lines.some((l) => l.includes('not stored (one-hop context) ')),
-    ).toBe(true);
+    expect(lines.some((l) => l.includes('not stored (one-hop context) '))).toBe(
+      true,
+    );
     expect(lines.some((l) => l.includes('cache miss'))).toBe(false);
     expect(events[0]).toMatchObject({ stored: false, eligible: true });
     expect(deliveries).toHaveLength(1);
@@ -201,9 +201,7 @@ describe('the one-hop cache rule (US4)', () => {
     detector.calls[0]?.resolve(OK);
     await settle();
     expect(store.updates).toBeGreaterThan(0);
-    expect(lines.some((l) => l.includes('cache stored 0 findings'))).toBe(
-      true,
-    );
+    expect(lines.some((l) => l.includes('cache stored 0 findings'))).toBe(true);
 
     scheduler.closed({ workspaceId: W, fileUri: A_URI, observedAt: 1 });
     scheduler.submit({ ...A, version: 2, trigger: 'open', observedAt: 2 });
