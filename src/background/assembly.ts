@@ -76,14 +76,12 @@ export interface BackgroundAssembly {
   readonly presenter: SuggestionPresenter;
   /** Logs the live gate when real mode is selected or the gate changes; call after a mode switch. */
   readonly logGate: () => void;
-  /** Stops logging gate changes. */
-  readonly stopGateLog: () => void;
   /** Card 17: the labeling UI's events, wired into the scheduler's hold and the store. */
   readonly labeling: {
     pendingChanged(change: PendingChange): void;
     resolved(resolution: PendingResolution): void;
   };
-  /** Disposes what the assembly created, in the order the composition root disposes it. */
+  /** Disposes what the assembly created. The composition root and the end-to-end suite both call it. */
   dispose(): void;
 }
 
@@ -193,7 +191,6 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
     scheduler,
     presenter,
     logGate,
-    stopGateLog,
     labeling: {
       // Card 17: while a file has pending previews, their inserted text is not the engineer's
       // code: its analysis waits and its hints hide, and it is analysed once after the last.

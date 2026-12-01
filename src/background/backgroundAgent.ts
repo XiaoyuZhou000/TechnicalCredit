@@ -166,18 +166,7 @@ export function startBackgroundAgent(
   const adrs = createAdrReader();
   // Card 18: the object graph is vscode-free and shared with the end-to-end suite; only the real
   // bindings are made here.
-  const {
-    cache,
-    mock,
-    live,
-    detector,
-    suggestions,
-    scheduler,
-    presenter,
-    logGate,
-    stopGateLog,
-    labeling,
-  } = assembleBackground({
+  const background = assembleBackground({
     clock: realClock,
     monotonicNow: () => performance.now(),
     log,
@@ -212,6 +201,17 @@ export function startBackgroundAgent(
         .getWorkspaceFolder(vscode.Uri.parse(fileUri))
         ?.uri.toString() ?? NO_WORKSPACE_ID,
   });
+  const {
+    cache,
+    mock,
+    live,
+    detector,
+    suggestions,
+    scheduler,
+    presenter,
+    logGate,
+    labeling,
+  } = background;
   // Card 17: passive hints, and their click, through the manual command's labeling controller.
   const suggestionLens = new SuggestionLens({
     store: suggestions,
@@ -377,17 +377,15 @@ export function startBackgroundAgent(
     { dispose: stopResolveWatch },
     { dispose: stopVersionRefresh },
     suggestionLens,
-    { dispose: () => suggestions.dispose() },
     enableLive,
     disableLive,
     retryLive,
     trustGranted,
     statusPanel,
     tracker,
-    scheduler,
-    { dispose: stopGateLog },
-    live,
-    { dispose: () => detector.dispose() },
+    // The suggestion store, scheduler, gate log, live controller and detector, in that order: the
+    // same teardown the end-to-end suite runs.
+    { dispose: () => background.dispose() },
     adrs,
     channel,
   );
