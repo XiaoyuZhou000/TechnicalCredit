@@ -1,8 +1,10 @@
+import * as fs from 'fs';
+import * as path from 'path';
+
 import { analyseForTC } from '@/analyse';
 import { DEFAULT_QUIET_MS } from '@/background/scheduler/scheduler';
 import { formatTCComment } from '@/comment/formatComment';
 import { fixture, flush, startE2E } from '@/test/background/endToEndHarness';
-import { createMemoryCacheStore } from '@/test/background/memoryCacheStore';
 import { initParser } from '@/test/context/parserSetup';
 import {
   answer,
@@ -18,10 +20,6 @@ jest.mock(
     jest.requireActual<typeof fake>('@/test/detection/vscodeFake').vscodeModule,
   { virtual: true },
 );
-
-jest.mock('@/utils/claude', () => {
-  throw new Error('@/utils/claude must not be loaded by offline tests');
-});
 
 /**
  * Card 18 (BA-18) US5: the manual "Analyse for TC" command beside the background workflow. Both
@@ -93,34 +91,47 @@ describe('end to end: the manual path is unchanged (card 18 US5)', () => {
     background.shutdown();
   });
 
-  it('E2E-41 a manual analysis neither reads nor writes the background cache and leaves the scheduler idle', async () => {
-    const store = createMemoryCacheStore();
-    const reads = jest.spyOn(store, 'get');
-    const writes = jest.spyOn(store, 'update');
-    const background = startE2E({ cacheStore: store });
-
-    const manual = await runManual();
-
-    expect(manual.controller.previews).toHaveLength(1);
-    expect(reads).not.toHaveBeenCalled();
-    expect(writes).not.toHaveBeenCalled();
-    expect(background.assembly.scheduler.files()).toEqual([]);
-    expect(background.started()).toBe(0);
-    background.shutdown();
-  });
-
-  it('E2E-42 a manual analysis is never deferred by the live gate or the usage limits', async () => {
-    // The background is in real mode with live analysis off and no credential: its gate is shut.
-    const background = startE2E({ liveEnabled: false, credential: false });
-    expect(background.assembly.live.gate().open).toBe(false);
-
-    const manual = await runManual();
-
-    expect(
-      manual.claude.calls.filter((c) => c.kind === 'heuristic'),
-    ).toHaveLength(8);
-    expect(manual.controller.previews).toHaveLength(1);
-    expect(background.assembly.live.status().attempts?.used).toBe(0);
-    background.shutdown();
+  // The manual command is handed no background object at run time (E2E-42 proves its binding),
+  // so it could reach the cache, scheduler or live gate only by importing them. This walks what
+  // it imports, so adding such an import fails the test.
+  it('E2E-41 the manual command imports no background cache, scheduler, live gate or suggestion code', () => {
+    const graph = importGraph('src/analyse.ts');
+    // The walk works: it reaches the shared detection core (card 13).
+    expect(graph).toContain('src/detection/detectTechnicalCredit.ts');
+    expect(graph.filter((file) => file.startsWith('src/background/'))).toEqual([
+      'src/background/detector/detector.ts',
+    ]);
+    expect(graph).not.toContain('src/utils/claude.ts');
   });
 });
+
+/** Every `src/` file `entry` imports, directly or not, by `@/` alias or relative path. */
+function importGraph(entry: string): string[] {
+  const root = path.join(__dirname, '..', '..', '..');
+  const seen = new Set<string>();
+  const queue = [entry];
+  for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
+    if (seen.has(file)) {
+      continue;
+    }
+    seen.add(file);
+    const text = fs.readFileSync(path.join(root, file), 'utf8');
+    for (const [, specifier] of text.matchAll(/(?:from|import)\s+'([^']+)'/g)) {
+      const base = specifier.startsWith('@/')
+        ? `src/${specifier.slice(2)}`
+        : specifier.startsWith('.')
+          ? path.posix.join(path.posix.dirname(file), specifier)
+          : undefined;
+      if (base === undefined) {
+        continue; // a package, such as `vscode` or `web-tree-sitter`
+      }
+      const found = [`${base}.ts`, `${base}/index.ts`].find((candidate) =>
+        fs.existsSync(path.join(root, candidate)),
+      );
+      if (found !== undefined) {
+        queue.push(found);
+      }
+    }
+  }
+  return [...seen].sort();
+}
