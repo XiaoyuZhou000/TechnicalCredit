@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 
 import { buildContext } from '@/context/buildContext';
+import type { DependencyContext } from '@/context/dependencyContext/types';
 import { findAdrs } from '@/context/findAdrs';
 import { formatTCComment } from '@/comment/formatComment';
 import {
@@ -22,9 +23,20 @@ export interface PreviewController {
   ): Promise<unknown>;
 }
 
+/**
+ * Card 20: the one-hop context for a file's text, or `undefined` for the unchanged single-file
+ * input. Returns `undefined` without reading anything unless the user applied one-hop scope to
+ * manual analysis too.
+ */
+export type ManualDependencies = (
+  fileUri: string,
+  content: string,
+) => Promise<DependencyContext | undefined>;
+
 export async function analyseForTC(
   controller: PreviewController,
   client: ClaudeClient,
+  dependenciesFor?: ManualDependencies,
 ) {
   // Check for active editor
   const editor = vscode.window.activeTextEditor;
@@ -45,6 +57,10 @@ export async function analyseForTC(
   const workspaceRoot =
     vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
   const adrs = workspaceRoot ? findAdrs(workspaceRoot) : [];
+  const dependencies = await dependenciesFor?.(
+    editor.document.uri.toString(),
+    editor.document.getText(),
+  );
 
   await vscode.window.withProgress(
     {
@@ -55,7 +71,9 @@ export async function analyseForTC(
     async () => {
       // The command offers no cancel button, so this signal never aborts.
       const outcome = await detectTechnicalCredit(
-        { context, adrs },
+        dependencies === undefined
+          ? { context, adrs }
+          : { context, adrs, dependencies },
         client,
         new AbortController().signal,
       );

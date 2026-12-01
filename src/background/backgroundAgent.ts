@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 
 import { assembleBackground } from '@/background/assembly';
 import { sha256Hex } from '@/background/cache/resultCache';
+import type { ManualDependencies } from '@/analyse';
 import type { DetectorMode } from '@/background/detector/backgroundDetector';
 import {
   DEFAULT_MOCK_VERSION,
@@ -30,12 +31,14 @@ import {
   registerPreviewSuggestionCommand,
   SuggestionLens,
 } from '@/comment/suggestionLens';
+import { DEFAULT_CONTEXT_LIMITS } from '@/context/dependencyContext/limits';
+import { manualDependencyContext } from '@/context/dependencyContext/manual';
 import type {
   AnalysisScope,
   MftcApplicability,
 } from '@/context/dependencyContext/types';
 import { findAdrs, type AdrSummary } from '@/context/findAdrs';
-import { extractOutline } from '@/context/javaParser';
+import { extractOutline, extractSummary } from '@/context/javaParser';
 import {
   callClaude,
   credentialPresent,
@@ -217,6 +220,12 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** What the Background Agent offers the rest of the extension. */
+export interface BackgroundAgent {
+  /** Card 20: the manual command's one-hop context, from the same index and limits. */
+  readonly dependenciesFor: ManualDependencies;
+}
+
 /** Composition root for the Background Agent; every piece it creates is disposed with the extension. */
 export interface BackgroundAgentOptions {
   /** Card 17: the labeling UI's controller, shared with the manual command. */
@@ -226,7 +235,7 @@ export interface BackgroundAgentOptions {
 export function startBackgroundAgent(
   context: vscode.ExtensionContext,
   options: BackgroundAgentOptions,
-): void {
+): BackgroundAgent {
   // Card 17: suggestions preview through the same controller as the manual command.
   const { annotations } = options;
   const channel = vscode.window.createOutputChannel(
@@ -251,6 +260,7 @@ export function startBackgroundAgent(
   }
   const adrs = createAdrReader();
   reportProfileSettings(log);
+  const readText = createTextReader();
   // Card 19: the workspace import index discovers and never analyses. Card 20 reads it when it
   // selects one-hop context, so it exists before the scheduler; the monitor, created below,
   // still feeds the scheduler first.
@@ -300,7 +310,7 @@ export function startBackgroundAgent(
     // Card 20: one-hop dependency context, off unless the user selects it.
     context: {
       index: importIndex,
-      readText: createTextReader(),
+      readText,
       scope: readAnalysisScope,
     },
   });
@@ -526,4 +536,21 @@ export function startBackgroundAgent(
         );
       }
     });
+  return {
+    // Card 20: read at every run, so the manual command follows the switches as they are now.
+    dependenciesFor: (fileUri, content) =>
+      manualDependencyContext(
+        { fileUri, content },
+        { scope: readAnalysisScope(), applicability: readApplicability() },
+        {
+          index: importIndex,
+          readText,
+          hash: sha256Hex,
+          summarise: extractSummary,
+          limits: DEFAULT_CONTEXT_LIMITS,
+          log: (line) =>
+            log(`${new Date(realClock.now()).toISOString()} manual ${line}`),
+        },
+      ),
+  };
 }
