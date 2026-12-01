@@ -108,6 +108,7 @@
     "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
     "package": "npm run tsc:check && npm run lint:check && node esbuild.js --production",
     "test": "jest",
+    "test:live": "jest --config jest.live.config.js",
     "lint:check": "eslint src --max-warnings=0",
     "lint:fix": "eslint src --fix",
     "tsc:check": "tsc --noEmit",
@@ -124,12 +125,14 @@
     "testMatch": [
       "<rootDir>/src/**/*.test.ts"
     ],
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "<rootDir>/src/test/creational/"
+    ],
     "moduleNameMapper": {
       "^@/(.*)$": "<rootDir>/src/$1"
     },
-    "setupFiles": [
-      "dotenv/config"
-    ],
+    "resolver": "<rootDir>/jest.offlineResolver.js",
     "transform": {
       "^.+\\.ts$": [
         "ts-jest",
