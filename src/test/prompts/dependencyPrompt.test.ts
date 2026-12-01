@@ -95,3 +95,30 @@ describe('without context (US2)', () => {
     );
   });
 });
+
+describe('omissions (US3)', () => {
+  const PARTIAL =
+    'This context is partial: the construct may depend on code not shown here.';
+
+  it('lists omissions in order and says the context is partial', () => {
+    const prompt = createUserPrompt(CONTEXT, {
+      ...DEPS,
+      omitted: { budget: 2, external: 1 },
+      partial: true,
+    });
+    expect(prompt).toContain('\nOmitted: external=1 budget=2\n');
+    expect(prompt.endsWith(`\n${PARTIAL}`)).toBe(true);
+  });
+
+  it('says neither when nothing was left out', () => {
+    const prompt = createUserPrompt(CONTEXT, DEPS);
+    expect(prompt).not.toContain('Omitted:');
+    expect(prompt).not.toContain(PARTIAL);
+  });
+
+  it('says it is partial when a summary was cut short, with nothing omitted', () => {
+    const prompt = createUserPrompt(CONTEXT, { ...DEPS, partial: true });
+    expect(prompt).not.toContain('Omitted:');
+    expect(prompt).toContain(PARTIAL);
+  });
+});
