@@ -387,8 +387,8 @@ export class WorkspaceIndex implements SnapshotSink {
       if (this.pendingScans === 0) {
         this.ready = true;
         this.log(this.readyLine());
-        // The ready line covers the scan; later lines report changes from here.
-        this.logSummaries(false);
+        // Files already open get their first line now; during the scan their answers were provisional.
+        this.logSummaries();
       }
       return;
     }
@@ -777,7 +777,7 @@ export class WorkspaceIndex implements SnapshotSink {
   }
 
   /** One line per open file whose counts per outcome changed since its last line. */
-  private logSummaries(write = true): void {
+  private logSummaries(): void {
     for (const uri of [...this.summaries.keys()]) {
       if (!this.resolutions.has(uri)) {
         this.summaries.delete(uri);
@@ -794,9 +794,7 @@ export class WorkspaceIndex implements SnapshotSink {
       const summary = `${counts.get('resolved') ?? 0} resolved${reasons}`;
       if (this.summaries.get(uri) !== summary) {
         this.summaries.set(uri, summary);
-        if (write) {
-          this.log(`${this.stamp()} index ${uri}: ${summary}`);
-        }
+        this.log(`${this.stamp()} index ${uri}: ${summary}`);
       }
     }
   }

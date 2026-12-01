@@ -126,7 +126,7 @@ describe('US6 discovery only', () => {
 });
 
 describe('US6 logs', () => {
-  it('writes one ready line, then one line per changed summary, metadata only (SC-008)', async () => {
+  it('writes nothing during the scan, then the ready line and one line per open file, then one per changed summary, metadata only (SC-008)', async () => {
     const qText = javaFile({ pkg: 'p', types: ['Q'] });
     const aText = javaFile({
       pkg: 'a',
@@ -134,17 +134,23 @@ describe('US6 logs', () => {
       types: ['Secret'],
     });
     const { index, lines } = makeIndex(memoryDisk({ [Q]: qText }));
+    // A is open before the scan, so its answer changes while the scan runs; none of that is logged.
     index.submit(snapshot(A, aText));
     index.folderScanned(ROOT, [Q], false);
     await index.settled();
     expect(lines).toEqual([
       '1970-01-01T00:00:00.000Z index ready: 2 files, skipped excluded=0 too-large=0 file-limit=0 unreadable=0, 1 open',
+      `1970-01-01T00:00:00.000Z index ${A}: 1 resolved, wildcard=1, external=1`,
     ]);
+
+    index.submit(snapshot(A, aText, { trigger: 'save' }));
+    await index.settled();
+    expect(lines).toHaveLength(2); // an unchanged summary writes nothing
 
     const edited = javaFile({ pkg: 'a', imports: ['p.Q'], types: ['Secret'] });
     index.submit(snapshot(A, edited));
     await index.settled();
-    expect(lines.slice(1)).toEqual([
+    expect(lines.slice(2)).toEqual([
       `1970-01-01T00:00:00.000Z index ${A}: 1 resolved`,
     ]);
 
