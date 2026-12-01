@@ -122,6 +122,11 @@ export interface DeliveredResult {
   readonly detectorVersion: string;
   readonly findings: readonly DetectorFinding[];
   readonly source: 'detector' | 'cache';
+  /**
+   * Card 20: `true` when the analysis carried a one-hop selection, so the result is shown only
+   * under one-hop scope. Absent on the single-file path; a cache hit never has one.
+   */
+  readonly withContext?: true;
 }
 
 export interface SettledRequest {

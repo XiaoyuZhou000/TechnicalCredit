@@ -1,7 +1,14 @@
 import { TcContext } from '@/context/buildContext';
+import {
+  describeOmissions,
+  type DependencyContext,
+} from '@/context/dependencyContext/types';
 
-export function createUserPrompt(context: TcContext) {
-  return [
+export function createUserPrompt(
+  context: TcContext,
+  dependencies?: DependencyContext,
+) {
+  const prompt = [
     `Analyse the following code construct for Technical Credit patterns.`,
     `File: ${context.fileName}`,
     `Language: ${context.language}`,
@@ -12,5 +19,26 @@ export function createUserPrompt(context: TcContext) {
     `Class source:\n${context.constructMetrics.classSource}`,
   ]
     .filter(Boolean)
+    .join('\n');
+  // Card 20: without context, the prompt above is the single-file prompt, byte for byte.
+  return dependencies === undefined
+    ? prompt
+    : `${prompt}\n${dependencySection(dependencies)}`;
+}
+
+/** Card 20 (research R6): read-only context, after A's construct, honest about what is missing. */
+function dependencySection(dependencies: DependencyContext): string {
+  const omissions = describeOmissions(dependencies.omitted);
+  return [
+    'Dependency context (read-only; analyse only the construct above, and report no finding for these files):',
+    dependencies.summaries
+      .map((summary) => [`File: ${summary.path}`, ...summary.lines].join('\n'))
+      .join('\n\n'),
+    omissions === '' ? null : `Omitted: ${omissions}`,
+    dependencies.partial
+      ? 'This context is partial: the construct may depend on code not shown here.'
+      : null,
+  ]
+    .filter((line): line is string => line !== null)
     .join('\n');
 }
