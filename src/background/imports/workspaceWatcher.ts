@@ -25,6 +25,25 @@ export function createDiskReader(): DiskReader {
   };
 }
 
+/**
+ * Card 20 (research R4): a file's text as the index reads it: an open document's latest text,
+ * unsaved edits included, otherwise the disk's. Never throws.
+ */
+export function createTextReader(): (
+  uri: string,
+) => Promise<string | undefined> {
+  const disk = createDiskReader();
+  return async (uri) => {
+    const open = vscode.workspace.textDocuments.find(
+      (document) => document.uri.toString() === uri,
+    );
+    if (open !== undefined) {
+      return open.getText();
+    }
+    return disk.read(uri);
+  };
+}
+
 function isJava(uri: vscode.Uri): boolean {
   return uri.scheme === 'file' && uri.path.endsWith('.java');
 }

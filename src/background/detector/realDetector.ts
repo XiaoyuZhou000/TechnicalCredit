@@ -77,6 +77,7 @@ export interface RealDetectorOptions {
   readonly buildContext?: (
     selection: ContextSelection,
     signal: AbortSignal,
+    fileUri: string,
   ) => Promise<DependencyContext | undefined>;
 }
 
@@ -205,7 +206,11 @@ export class RealDetector implements Detector {
       // Card 20: built once, inside the file's time limit, and sent with every construct.
       let dependencies: DependencyContext | undefined;
       if (input.dependencies !== undefined && this.buildContext !== undefined) {
-        dependencies = await this.buildContext(input.dependencies, callSignal);
+        dependencies = await this.buildContext(
+          input.dependencies,
+          callSignal,
+          input.fileUri,
+        );
         if (callSignal.aborted) {
           return failureFromAbort(callSignal);
         }

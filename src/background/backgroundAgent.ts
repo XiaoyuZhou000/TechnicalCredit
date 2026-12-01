@@ -17,6 +17,7 @@ import { describeSinkError } from '@/background/events/loggingSink';
 import { WorkspaceIndex } from '@/background/imports/workspaceIndex';
 import {
   createDiskReader,
+  createTextReader,
   startWorkspaceWatcher,
 } from '@/background/imports/workspaceWatcher';
 import { FileQuotaStore } from '@/background/live/fileQuotaStore';
@@ -29,6 +30,10 @@ import {
   registerPreviewSuggestionCommand,
   SuggestionLens,
 } from '@/comment/suggestionLens';
+import type {
+  AnalysisScope,
+  MftcApplicability,
+} from '@/context/dependencyContext/types';
 import { findAdrs, type AdrSummary } from '@/context/findAdrs';
 import { extractOutline } from '@/context/javaParser';
 import {
@@ -51,6 +56,80 @@ const SETTINGS_SECTION = 'technicalcredit.background';
 const MOCK_VERSION_SETTING = 'mockDetectorVersion';
 const DETECTOR_SETTING = 'detector';
 const DEFAULT_MODE: DetectorMode = 'mock';
+/** Card 20's profile switches; application-scoped, so a repository can't set them (FR-003). */
+const SCOPE_SETTING = 'analysisScope';
+const APPLICABILITY_SETTING = 'mftcApplicability';
+const DEFAULT_SCOPE: AnalysisScope = 'currentFile';
+const DEFAULT_APPLICABILITY: MftcApplicability = 'backgroundOnly';
+
+/** One of `allowed`, or the default with why the setting's value can't be used. */
+function readChoice<T extends string>(
+  setting: string,
+  allowed: readonly T[],
+  fallback: T,
+): { readonly value: T; readonly reason?: string } {
+  const value = vscode.workspace
+    .getConfiguration(SETTINGS_SECTION)
+    .get<unknown>(setting);
+  if (value === undefined) {
+    return { value: fallback };
+  }
+  const match = allowed.find((choice) => choice === value);
+  return match !== undefined
+    ? { value: match }
+    : {
+        value: fallback,
+        reason:
+          typeof value === 'string'
+            ? `${JSON.stringify(value)} is not one of ${allowed.join(', ')}`
+            : `not a string (${typeof value})`,
+      };
+}
+
+/** Card 20: read at every selection, so a change applies from the next analysis (FR-004). */
+function readAnalysisScope(): AnalysisScope {
+  return readChoice<AnalysisScope>(
+    SCOPE_SETTING,
+    ['currentFile', 'oneHopImports'],
+    DEFAULT_SCOPE,
+  ).value;
+}
+
+function readApplicability(): MftcApplicability {
+  return readChoice<MftcApplicability>(
+    APPLICABILITY_SETTING,
+    ['backgroundOnly', 'backgroundAndManual'],
+    DEFAULT_APPLICABILITY,
+  ).value;
+}
+
+/** Logs an unusable profile setting once, at startup or when it changes. */
+function reportProfileSettings(log: (line: string) => void): void {
+  const scope = readChoice<AnalysisScope>(
+    SCOPE_SETTING,
+    ['currentFile', 'oneHopImports'],
+    DEFAULT_SCOPE,
+  );
+  if (scope.reason !== undefined) {
+    settingIgnored(
+      log,
+      'analysis scope',
+      `${scope.reason}; using ${DEFAULT_SCOPE}`,
+    );
+  }
+  const applicability = readChoice<MftcApplicability>(
+    APPLICABILITY_SETTING,
+    ['backgroundOnly', 'backgroundAndManual'],
+    DEFAULT_APPLICABILITY,
+  );
+  if (applicability.reason !== undefined) {
+    settingIgnored(
+      log,
+      'MFTC applicability',
+      `${applicability.reason}; using ${DEFAULT_APPLICABILITY}`,
+    );
+  }
+}
 
 /**
  * Card 15: the engineer's per-workspace choice to allow paid background calls. Kept in the
@@ -171,6 +250,17 @@ export function startBackgroundAgent(
     );
   }
   const adrs = createAdrReader();
+  reportProfileSettings(log);
+  // Card 19: the workspace import index discovers and never analyses. Card 20 reads it when it
+  // selects one-hop context, so it exists before the scheduler; the monitor, created below,
+  // still feeds the scheduler first.
+  const importIndex = new WorkspaceIndex({
+    reader: createDiskReader(),
+    outline: extractOutline,
+    hash: sha256Hex,
+    now: () => realClock.now(),
+    log,
+  });
   // Card 18: the object graph is vscode-free and shared with the end-to-end suite; only the real
   // bindings are made here.
   const background = assembleBackground({
@@ -207,6 +297,12 @@ export function startBackgroundAgent(
       vscode.workspace
         .getWorkspaceFolder(vscode.Uri.parse(fileUri))
         ?.uri.toString() ?? NO_WORKSPACE_ID,
+    // Card 20: one-hop dependency context, off unless the user selects it.
+    context: {
+      index: importIndex,
+      readText: createTextReader(),
+      scope: readAnalysisScope,
+    },
   });
   const {
     cache,
@@ -255,16 +351,8 @@ export function startBackgroundAgent(
     rescan: () => monitor.rescan(),
   });
   tracker.begin();
-  // Card 19: the workspace import index discovers and never analyses. It exists before the
-  // monitor, whose startup scan forwards synchronously; the scheduler still receives every event
-  // first, and an index error can't keep one from it.
-  const importIndex = new WorkspaceIndex({
-    reader: createDiskReader(),
-    outline: extractOutline,
-    hash: sha256Hex,
-    now: () => realClock.now(),
-    log,
-  });
+  // The index exists before the monitor, whose startup scan forwards synchronously; the
+  // scheduler still receives every event first, and an index error can't keep one from it.
   const reportSinkError = (error: unknown): void =>
     log(describeSinkError(error));
   const monitor = startFileEventMonitor(
@@ -297,6 +385,15 @@ export function startBackgroundAgent(
           );
         }
       }
+    }
+    // Card 20: a profile switch changes only what later analyses do (FR-005). It starts nothing;
+    // the hints are redrawn, since a result with context shows only under one-hop scope.
+    if (
+      event.affectsConfiguration(`${SETTINGS_SECTION}.${SCOPE_SETTING}`) ||
+      event.affectsConfiguration(`${SETTINGS_SECTION}.${APPLICABILITY_SETTING}`)
+    ) {
+      reportProfileSettings(log);
+      suggestionLens.refresh();
     }
     if (event.affectsConfiguration(`${SETTINGS_SECTION}.${DETECTOR_SETTING}`)) {
       const next = readDetectorMode();
