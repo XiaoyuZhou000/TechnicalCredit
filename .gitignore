@@ -9,6 +9,5 @@ node_modules
 !.env.example
 
 # Spec Kit (local only)
-.specify/
 **/.claude/skills/speckit-*/
 specs/
