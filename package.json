@@ -130,10 +130,9 @@
       "<rootDir>/src/test/creational/"
     ],
     "moduleNameMapper": {
-      "^@/utils/claude$": "<rootDir>/src/test/support/forbiddenClaude.ts",
-      "^(\\.{1,2}/)+(.*/)?utils/claude$": "<rootDir>/src/test/support/forbiddenClaude.ts",
       "^@/(.*)$": "<rootDir>/src/$1"
     },
+    "resolver": "<rootDir>/jest.offlineResolver.js",
     "transform": {
       "^.+\\.ts$": [
         "ts-jest",
