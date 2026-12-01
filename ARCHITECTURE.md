@@ -150,7 +150,7 @@ Undo isolation across files is proven at model level by `pendingPreviews.test.ts
 
 1. Press **F5**. In the **[Extension Development Host]** window, open `src/test/background/fixtures/e2e/`.
 2. Run **Technical Credit: Show Background Status**. The page opens with "Sprint 1 mock detector".
-3. Open `MultiType.java`. After the quiet period, a mock hint ("Mock suggestion (not real TC advice)") appears on each top-level type's line.
+3. Open `MultiType.java`. After the quiet period, a mock hint ("Mock suggestion (not real TC advice)") appears on each class and interface line: two, on `OrderService` and `OrderRepository`. The `Status` enum gets none, because the Sprint 1 mock matches only `class` and `interface` declarations; the real detector analyses all three (E2E-01).
 4. Click a hint, then **Dismiss**: the file is back to its original text. Click another and **Accept**: the annotation stays.
 5. Close the file without saving and reopen it. The **Technical Credit (Background)** channel shows `cache hit` and no new detector start, and the hints return.
 
