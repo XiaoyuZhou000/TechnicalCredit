@@ -4,6 +4,7 @@ import * as path from 'path';
 import {
   assembleBackground,
   type BackgroundAssembly,
+  type BackgroundDeps,
 } from '@/background/assembly';
 import { sha256Hex } from '@/background/cache/resultCache';
 import type { DetectorMode } from '@/background/detector/backgroundDetector';
@@ -113,6 +114,8 @@ export interface E2EOptions {
   readonly clock?: FakeTimers;
   readonly credential?: boolean;
   readonly liveEnabled?: boolean;
+  /** Card 20: one-hop context; absent, as in every card 18 test, analyses are single-file. */
+  readonly context?: BackgroundDeps['context'];
 }
 
 /** Lets every pending promise chain run. */
@@ -187,6 +190,7 @@ export function startE2E(options: E2EOptions = {}) {
     mode: options.mode ?? 'real',
     mockVersion: DEFAULT_MOCK_VERSION,
     workspaceIdOf: () => W,
+    ...(options.context !== undefined && { context: options.context }),
   });
 
   const events = new FileEventHandler<E2EDoc>({

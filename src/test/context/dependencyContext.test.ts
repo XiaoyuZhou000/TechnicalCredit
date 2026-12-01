@@ -1,3 +1,5 @@
+import { performance } from 'perf_hooks';
+
 import { buildDependencyContext } from '@/context/dependencyContext/build';
 import {
   DEFAULT_CONTEXT_LIMITS,
@@ -368,5 +370,31 @@ describe('bounds and omissions (US3)', () => {
     for (const word of ['Order', 'lineCount', 'SENTINEL', 'Deprecated']) {
       expect((lines[0] ?? '').replace(SERVICE, '')).not.toContain(word);
     }
+  });
+});
+
+describe('scale (SC-007)', () => {
+  it('builds the context for 8 realistic dependencies in under 100 ms', async () => {
+    const extra: Record<string, string> = {};
+    const imports: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const methods = Array.from(
+        { length: 12 },
+        (_, m) =>
+          `  /** Does step ${m}. */\n  public java.util.List<String> step${m}(String input, int count) throws Exception {\n    String local = input + count;\n    return java.util.List.of(local);\n  }`,
+      ).join('\n\n');
+      extra[fileUri(`svc/S${i}.java`)] =
+        `package svc;\n\nimport java.util.List;\n\npublic class S${i} implements Runnable {\n  private final String name = "s${i}";\n  public static final int LIMIT = ${i};\n\n${methods}\n\n  @Override\n  public void run() {}\n}\n`;
+      imports.push(`svc.S${i}`);
+    }
+    const { selectFor, buildFor } = await targetWith(imports, extra);
+    const selection = selectFor();
+    expect(selection.candidates).toHaveLength(8);
+    await buildFor(selection); // warm-up: the parser's first use loads its grammar
+    const started = performance.now();
+    const context = await buildFor(selection);
+    const elapsed = performance.now() - started;
+    expect(context?.summaries.length).toBeGreaterThan(0);
+    expect(elapsed).toBeLessThan(100);
   });
 });
