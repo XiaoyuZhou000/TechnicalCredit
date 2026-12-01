@@ -138,3 +138,72 @@ describe('index reasons', () => {
     expect([...INDEX_REASONS]).toEqual([...REASON_KINDS]);
   });
 });
+
+describe('the single-file path (US2)', () => {
+  it('reads nothing from the index under current-file scope', async () => {
+    const ws = await oneHopWorkspace();
+    const spy = spyOn(ws.source);
+    expect(
+      selectDependencies(
+        target(ws),
+        'currentFile',
+        spy.source,
+        DEFAULT_CONTEXT_LIMITS,
+      ),
+    ).toEqual({ selection: undefined, report: undefined });
+    expect(spy.calls).toEqual([]);
+  });
+
+  it('selects nothing when every import is external, wildcard, static, unresolved, ambiguous or self', async () => {
+    const A = fileUri('only/Skipped.java');
+    const text = [
+      'package only;',
+      '',
+      'import java.util.List;',
+      'import domain.*;',
+      'import static domain.Order.lineCount;',
+      'import domain.Missing;',
+      'import only.Skipped;',
+      '',
+      'public class Skipped {}',
+      '',
+    ].join('\n');
+    const ws = await oneHopWorkspace();
+    await ws.open(A, text);
+    const { selection, report } = selectDependencies(
+      { fileUri: A, contentHash: ws.hash(text) },
+      'oneHopImports',
+      ws.source,
+      DEFAULT_CONTEXT_LIMITS,
+    );
+    expect(selection).toBeUndefined();
+    expect(report).toMatchObject({ selected: 0, indexBehind: false });
+  });
+
+  it('selects nothing for a file with no imports', async () => {
+    const A = fileUri('plain/Plain.java');
+    const text = 'package plain;\n\npublic class Plain {}\n';
+    const ws = await oneHopWorkspace();
+    await ws.open(A, text);
+    expect(
+      selectDependencies(
+        { fileUri: A, contentHash: ws.hash(text) },
+        'oneHopImports',
+        ws.source,
+        DEFAULT_CONTEXT_LIMITS,
+      ).selection,
+    ).toBeUndefined();
+  });
+
+  it('selects nothing while the index is behind the analysed content (research R3)', async () => {
+    const ws = await oneHopWorkspace();
+    const { selection, report } = selectDependencies(
+      { fileUri: SERVICE, contentHash: 'f'.repeat(64) },
+      'oneHopImports',
+      ws.source,
+      DEFAULT_CONTEXT_LIMITS,
+    );
+    expect(selection).toBeUndefined();
+    expect(report?.indexBehind).toBe(true);
+  });
+});

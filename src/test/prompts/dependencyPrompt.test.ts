@@ -1,3 +1,4 @@
+import { currentFingerprintInputs } from '@/background/detector/fingerprint';
 import { buildContextFromSource, type TcContext } from '@/context/buildContext';
 import type {
   DependencyContext,
@@ -77,5 +78,20 @@ describe('with context (US1)', () => {
     );
     expect(order).toBeGreaterThan(0);
     expect(repository).toBeGreaterThan(order);
+  });
+});
+
+describe('without context (US2)', () => {
+  it('is the single-file prompt, byte for byte', () => {
+    expect(createUserPrompt(CONTEXT, undefined)).toBe(
+      createUserPrompt(CONTEXT),
+    );
+    expect(createUserPrompt(CONTEXT)).not.toContain('Dependency context');
+  });
+
+  it('leaves the detector fingerprint’s prompt sample without a dependency section', () => {
+    expect(currentFingerprintInputs().userPromptSample).not.toContain(
+      'Dependency context',
+    );
   });
 });
