@@ -46,7 +46,11 @@ export interface WorkspaceIndexOptions {
 type Work =
   | { readonly kind: 'snapshot'; readonly snapshot: FileSnapshot }
   | { readonly kind: 'disk'; readonly workspaceId: string }
-  | { readonly kind: 'remove' };
+  | {
+      readonly kind: 'remove';
+      /** Kept out by its new owner's skip list rather than gone: counted, and owned by `owner`. */
+      readonly excludedBy?: string;
+    };
 
 interface FileState {
   /** +1 on every accepted event; a result applies only while its generation is still the latest. */
@@ -120,6 +124,8 @@ export class WorkspaceIndex implements SnapshotSink {
   private readonly truncatedFolders = new Set<string>();
   /** Removed workspace folders; their late scans and creations are ignored until re-added. */
   private readonly removedFolders = new Set<string>();
+  /** Workspace folders that have reported in and not been removed: candidates to inherit files. */
+  private readonly folders = new Set<string>();
   private abortedScan = false;
   private ready = false;
   private draining = false;
@@ -145,6 +151,7 @@ export class WorkspaceIndex implements SnapshotSink {
       }
       return;
     }
+    this.present(snapshot.workspaceId);
     this.claim(snapshot.fileUri, snapshot.workspaceId);
     this.enqueue(snapshot.fileUri, { kind: 'snapshot', snapshot });
   }
@@ -181,6 +188,7 @@ export class WorkspaceIndex implements SnapshotSink {
     if (this.disposed || this.removedFolders.has(workspaceId)) {
       return; // a late result for a folder that has since been removed
     }
+    this.present(workspaceId);
     this.pendingScans++;
     if (truncated) {
       this.truncatedFolders.add(workspaceId);
@@ -254,21 +262,36 @@ export class WorkspaceIndex implements SnapshotSink {
         this.scan.splice(i, 1);
       }
     }
-    // Every file the folder owns, entry or not, but never one a nested folder that stays open
-    // owns. A removal bumps its generation, so a read or parse already in flight is dropped.
+    this.folders.delete(workspaceId);
+    // Only the files this folder owns; a nested folder that stays open keeps its own. A file
+    // still inside another open folder passes to the innermost one (PR #26 review), unless that
+    // folder's skip list excludes it. Anything else leaves, and the removal bumps its generation,
+    // so a read or parse already in flight is dropped.
     const owned = [...this.owners]
       .filter(([, owner]) => owner === workspaceId)
       .map(([uri]) => uri);
     for (const uri of owned) {
+      const heir = this.heirFor(uri);
+      const open = this.files.get(uri)?.open === true;
+      if (heir !== undefined && (open || !isInSkippedFolder(heir, uri))) {
+        this.transfer(uri, heir);
+        continue;
+      }
       this.admitted.delete(uri);
       this.skipped.delete(uri);
-      this.enqueue(uri, { kind: 'remove' });
+      this.enqueue(
+        uri,
+        heir === undefined
+          ? { kind: 'remove' }
+          : { kind: 'remove', excludedBy: heir },
+      );
     }
   }
 
   /** A workspace folder was added (again): its scan and file creations are accepted from now on. */
   folderAdded(workspaceId: string): void {
     this.removedFolders.delete(workspaceId);
+    this.present(workspaceId);
   }
 
   // ---- Read-only inspection ----
@@ -388,6 +411,45 @@ export class WorkspaceIndex implements SnapshotSink {
     return owner;
   }
 
+  private present(workspaceId: string): void {
+    if (!this.removedFolders.has(workspaceId)) {
+      this.folders.add(workspaceId);
+    }
+  }
+
+  /** The innermost open workspace folder that contains `uri`, if any. */
+  private heirFor(uri: string): string | undefined {
+    let heir: string | undefined;
+    for (const folder of this.folders) {
+      if (
+        isUnder(folder, uri) &&
+        (heir === undefined || folder.length > heir.length)
+      ) {
+        heir = folder;
+      }
+    }
+    return heir;
+  }
+
+  /** Ownership changes without the text changing: no re-read and no parse. */
+  private transfer(uri: string, owner: string): void {
+    this.owners.set(uri, owner);
+    this.syncOwner(uri);
+  }
+
+  /** Keeps an entry's workspace id equal to its file's owner. */
+  private syncOwner(uri: string): void {
+    const entry = this.entries.get(uri);
+    const owner = this.owners.get(uri);
+    if (
+      entry !== undefined &&
+      owner !== undefined &&
+      entry.workspaceId !== owner
+    ) {
+      this.entries.set(uri, Object.freeze({ ...entry, workspaceId: owner }));
+    }
+  }
+
   /** A file left the index for good: forget everything recorded about it. */
   private forget(uri: string): void {
     this.admitted.delete(uri);
@@ -484,6 +546,10 @@ export class WorkspaceIndex implements SnapshotSink {
       if (work.kind === 'remove') {
         this.forget(uri);
         this.files.delete(uri);
+        if (work.excludedBy !== undefined) {
+          this.owners.set(uri, work.excludedBy);
+          this.skipped.set(uri, 'excluded');
+        }
         this.apply(uri, undefined);
       } else if (work.kind === 'disk') {
         await this.indexDisk(uri, work.workspaceId, generation);
@@ -518,7 +584,8 @@ export class WorkspaceIndex implements SnapshotSink {
     const contentHash = this.options.hash(snapshot.content);
     const previous = this.entries.get(uri);
     if (previous?.contentHash === contentHash && previous.source === 'open') {
-      return; // a repeat (save, activate) costs a hash, not a parse
+      this.syncOwner(uri); // a repeat (save, activate) costs a hash, not a parse
+      return;
     }
     const outline = await this.parse(snapshot.content);
     if (!this.current(uri, generation)) {
@@ -570,6 +637,7 @@ export class WorkspaceIndex implements SnapshotSink {
     const contentHash = this.options.hash(text);
     const previous = this.entries.get(uri);
     if (previous?.contentHash === contentHash && previous.source === 'disk') {
+      this.syncOwner(uri); // unchanged text, but a nested folder may have claimed the file
       return;
     }
     const outline = await this.parse(text);
@@ -585,7 +653,7 @@ export class WorkspaceIndex implements SnapshotSink {
       uri,
       this.entryFrom(outline, previous, {
         uri,
-        workspaceId,
+        workspaceId: this.owners.get(uri) ?? workspaceId,
         source: 'disk',
         documentVersion: null,
         contentHash,

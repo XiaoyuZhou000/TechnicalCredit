@@ -302,4 +302,56 @@ describe('US4 workspace folder removal (PR #26 review)', () => {
     await index.settled();
     expect(index.entryOf(nested)).toBeUndefined();
   });
+
+  describe('ownership transfer between nested folders (PR #26 review)', () => {
+    const SUB = `${ROOT}/sub`;
+    const nested = `${SUB}/p/Q.java`;
+
+    it('hands a removed nested folder’s files to the parent that still contains them', async () => {
+      const { index } = makeIndex(memoryDisk({ [nested]: QB }));
+      index.submit(snapshot(A2, IMPORTS_Q, { root: ROOT2 }));
+      index.folderScanned(ROOT, [nested], false);
+      index.folderScanned(SUB, [nested], false);
+      await index.settled();
+      expect(index.entryOf(nested)?.workspaceId).toBe(SUB);
+      index.folderRemoved(SUB);
+      await index.settled();
+      expect(index.entryOf(nested)?.workspaceId).toBe(ROOT);
+      expect(outcomes(index, A2)).toEqual([['p.Q', 'resolved', nested]]);
+      index.folderRemoved(ROOT);
+      await index.settled();
+      expect(index.entryOf(nested)).toBeUndefined();
+    });
+
+    it('updates the entry’s owner when a nested scan claims an unchanged file, without a parse', async () => {
+      const { index } = makeIndex(memoryDisk({ [nested]: QB }));
+      index.folderScanned(ROOT, [nested], false);
+      await index.settled();
+      expect(index.entryOf(nested)?.workspaceId).toBe(ROOT);
+      const parses = index.status().parses;
+      index.folderScanned(SUB, [nested], false);
+      await index.settled();
+      expect(index.entryOf(nested)?.workspaceId).toBe(SUB);
+      expect(index.status().parses).toBe(parses);
+    });
+
+    it('drops a handed-over file the parent’s skip list excludes, and counts it', async () => {
+      const TARGET = `${ROOT}/target`;
+      const generated = `${TARGET}/g/G.java`;
+      const { index } = makeIndex(
+        memoryDisk({ [generated]: javaFile({ pkg: 'g', types: ['G'] }) }),
+      );
+      index.folderScanned(ROOT, [], false);
+      index.folderScanned(TARGET, [generated], false);
+      await index.settled();
+      expect(index.entryOf(generated)?.workspaceId).toBe(TARGET);
+      index.folderRemoved(TARGET);
+      await index.settled();
+      expect(index.entryOf(generated)).toBeUndefined();
+      expect(index.status().skipped.excluded).toBe(1);
+      index.folderRemoved(ROOT);
+      await index.settled();
+      expect(index.status().skipped.excluded).toBe(0);
+    });
+  });
 });
