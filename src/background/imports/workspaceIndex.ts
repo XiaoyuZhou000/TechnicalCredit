@@ -111,8 +111,10 @@ export class WorkspaceIndex implements SnapshotSink {
   private readonly listeners = new Set<(change: IndexChange) => void>();
   private readonly waiters: (() => void)[] = [];
   private pendingScans = 0;
-  private limitHit = false;
-  private truncated = false;
+  /** Folders whose last scan was cut short by the file-count bound. */
+  private readonly truncatedFolders = new Set<string>();
+  /** Removed workspace folders; their late scans and creations are ignored until re-added. */
+  private readonly removedFolders = new Set<string>();
   private abortedScan = false;
   private ready = false;
   private draining = false;
@@ -167,12 +169,14 @@ export class WorkspaceIndex implements SnapshotSink {
     uris: readonly string[],
     truncated: boolean,
   ): void {
-    if (this.disposed) {
-      return;
+    if (this.disposed || this.removedFolders.has(workspaceId)) {
+      return; // a late result for a folder that has since been removed
     }
     this.pendingScans++;
     if (truncated) {
-      this.truncated = true;
+      this.truncatedFolders.add(workspaceId);
+    } else {
+      this.truncatedFolders.delete(workspaceId);
     }
     for (const uri of sorted(uris)) {
       this.scan.push({ kind: 'file', workspaceId, uri });
@@ -183,7 +187,11 @@ export class WorkspaceIndex implements SnapshotSink {
 
   /** A Java file appeared on disk (the adapter has already applied `files.exclude`). */
   fileCreated(workspaceId: string, uri: string): void {
-    if (this.disposed || this.files.get(uri)?.open === true) {
+    if (
+      this.disposed ||
+      this.removedFolders.has(workspaceId) ||
+      this.files.get(uri)?.open === true
+    ) {
       return;
     }
     if (this.admit(workspaceId, uri)) {
@@ -218,14 +226,43 @@ export class WorkspaceIndex implements SnapshotSink {
     }
   }
 
-  /** A workspace folder was removed: every file indexed from it leaves, open ones included. */
+  /**
+   * A workspace folder was removed: every file from it leaves, open ones included, and so does
+   * any work still queued or in flight for it (PR #26 review). Its scans and creations are
+   * ignored until `folderAdded`, so a `findFiles` that finishes late can't bring it back, and
+   * its files stop counting toward the file-count bound.
+   */
   folderRemoved(workspaceId: string): void {
     if (this.disposed) {
       return;
     }
+    this.removedFolders.add(workspaceId);
+    this.truncatedFolders.delete(workspaceId);
+    for (let i = this.scan.length - 1; i >= 0; i--) {
+      const item = this.scan[i];
+      if (item?.kind === 'file' && item.workspaceId === workspaceId) {
+        this.scan.splice(i, 1);
+      }
+    }
+    // Every known file under the folder, entry or not: a removal bumps its generation, so a read
+    // or parse already in flight for it is dropped when it settles.
+    const uris = new Set<string>();
     for (const [uri, entry] of this.entries) {
       if (entry.workspaceId === workspaceId) {
-        this.enqueue(uri, { kind: 'remove' });
+        uris.add(uri);
+      }
+    }
+    for (const uri of this.files.keys()) {
+      if (isUnder(workspaceId, uri)) {
+        uris.add(uri);
+      }
+    }
+    for (const uri of uris) {
+      this.enqueue(uri, { kind: 'remove' });
+    }
+    for (const uri of [...this.admitted]) {
+      if (isUnder(workspaceId, uri)) {
+        this.admitted.delete(uri);
       }
     }
     for (const uri of [...this.skipped.keys()]) {
@@ -233,6 +270,11 @@ export class WorkspaceIndex implements SnapshotSink {
         this.skipped.delete(uri);
       }
     }
+  }
+
+  /** A workspace folder was added (again): its scan and file creations are accepted from now on. */
+  folderAdded(workspaceId: string): void {
+    this.removedFolders.delete(workspaceId);
   }
 
   // ---- Read-only inspection ----
@@ -331,7 +373,6 @@ export class WorkspaceIndex implements SnapshotSink {
     }
     if (!this.admitted.has(uri) && this.admitted.size >= this.maxFiles) {
       this.skipped.set(uri, 'fileLimit');
-      this.limitHit = true;
       return false;
     }
     this.admitted.add(uri);
@@ -396,7 +437,10 @@ export class WorkspaceIndex implements SnapshotSink {
     if (state?.open === true || state?.pending !== undefined) {
       return; // an open document or a newer live event wins
     }
-    if (!this.admit(item.workspaceId, item.uri)) {
+    if (
+      this.removedFolders.has(item.workspaceId) ||
+      !this.admit(item.workspaceId, item.uri)
+    ) {
       return;
     }
     const fresh: FileState = state ?? {
@@ -733,8 +777,10 @@ export class WorkspaceIndex implements SnapshotSink {
     return (
       this.ready &&
       this.pendingScans === 0 &&
-      !this.truncated &&
-      !this.limitHit &&
+      // Derived from live state, so a removed folder's truncated scan or skipped files stop
+      // counting as soon as it goes.
+      this.truncatedFolders.size === 0 &&
+      ![...this.skipped.values()].includes('fileLimit') &&
       !this.abortedScan
     );
   }

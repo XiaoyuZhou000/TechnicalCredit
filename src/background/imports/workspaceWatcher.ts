@@ -126,6 +126,11 @@ export function startWorkspaceWatcher(
       for (const folder of event.removed) {
         index.folderRemoved(folder.uri.toString());
       }
+      // A re-added folder is accepted again before its scan starts; a scan of the removed one
+      // that finishes late is still ignored until this point.
+      for (const folder of event.added) {
+        index.folderAdded(folder.uri.toString());
+      }
       report(scan(event.added));
     }),
   ];

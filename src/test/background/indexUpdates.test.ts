@@ -1,3 +1,4 @@
+import type { DiskReader } from '@/background/imports/types';
 import type { OutlineResult } from '@/context/javaParser';
 import { extractOutline } from '@/context/javaParser';
 import { initParser } from '@/test/context/parserSetup';
@@ -213,5 +214,73 @@ describe('US4 stay current', () => {
     }
     await made.index.settled();
     expect(outcomes(made.index, A)).toEqual([['p.Q', 'resolved', B]]);
+  });
+});
+
+describe('US4 workspace folder removal (PR #26 review)', () => {
+  const A2 = fileUri('a/A.java', ROOT2);
+  const QW = fileUri('p/Q.java');
+
+  it('cancels a queued scan of a removed folder', async () => {
+    const { index } = makeIndex(memoryDisk({ [QW]: QB }));
+    index.submit(snapshot(A2, IMPORTS_Q, { root: ROOT2 }));
+    index.folderScanned(ROOT, [QW], false);
+    index.folderRemoved(ROOT);
+    await index.settled();
+    expect(index.entryOf(QW)).toBeUndefined();
+    expect(outcomes(index, A2)).toEqual([['p.Q', 'external', null]]);
+  });
+
+  it('drops an in-flight read of a removed folder', async () => {
+    const disk = memoryDisk({ [QW]: QB });
+    const held: (() => void)[] = [];
+    const reader: DiskReader = {
+      stat: (uri) => disk.stat(uri),
+      read: (uri) =>
+        new Promise((resolve) => {
+          held.push(() => void disk.read(uri).then(resolve));
+        }),
+    };
+    const { index } = makeIndex(disk, { reader });
+    index.submit(snapshot(A2, IMPORTS_Q, { root: ROOT2 }));
+    index.folderScanned(ROOT, [QW], false);
+    for (let i = 0; i < 20 && held.length === 0; i++) {
+      await Promise.resolve();
+    }
+    expect(held).toHaveLength(1); // the scan's read of Q is in flight
+    index.folderRemoved(ROOT);
+    for (const release of held.splice(0)) {
+      release();
+    }
+    await index.settled();
+    expect(index.entryOf(QW)).toBeUndefined();
+    expect(outcomes(index, A2)).toEqual([['p.Q', 'external', null]]);
+  });
+
+  it('ignores a late scan or creation for a removed folder until it is added again', async () => {
+    const { index } = makeIndex(memoryDisk({ [QW]: QB }));
+    index.submit(snapshot(A2, IMPORTS_Q, { root: ROOT2 }));
+    index.folderRemoved(ROOT);
+    index.folderScanned(ROOT, [QW], false);
+    index.fileCreated(ROOT, QW);
+    await index.settled();
+    expect(index.entryOf(QW)).toBeUndefined();
+    expect(outcomes(index, A2)).toEqual([['p.Q', 'external', null]]);
+
+    index.folderAdded(ROOT);
+    index.folderScanned(ROOT, [QW], false);
+    await index.settled();
+    expect(outcomes(index, A2)).toEqual([['p.Q', 'resolved', QW]]);
+  });
+
+  it('forgets a truncated scan of a removed folder', async () => {
+    const { index } = makeIndex(memoryDisk());
+    index.folderScanned(ROOT, [], true);
+    index.folderScanned(ROOT2, [], false);
+    await index.settled();
+    expect(index.status().complete).toBe(false);
+    index.folderRemoved(ROOT);
+    await index.settled();
+    expect(index.status().complete).toBe(true);
   });
 });

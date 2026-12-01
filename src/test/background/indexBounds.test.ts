@@ -15,6 +15,7 @@ import {
   outcomes,
   snapshot,
   ROOT,
+  ROOT2,
 } from '@/test/background/memoryWorkspace';
 
 /** Card 19: the index's bounds (FR-019–FR-021, clarifications Q1 and Q2). */
@@ -131,5 +132,48 @@ describe('US6 bounds', () => {
     index.folderScanned(ROOT, [], true);
     await index.settled();
     expect(index.status().complete).toBe(false);
+  });
+
+  it('releases a removed folder’s share of the file-count bound (PR #26 review)', async () => {
+    const big = fileUri('p/Big.java');
+    const fresh = fileUri('q/New.java', ROOT2);
+    const disk = memoryDisk({
+      [big]: javaFile({ pkg: 'p', types: ['Big'] }),
+      [fresh]: javaFile({ pkg: 'q', types: ['New'] }),
+    });
+    disk.sizes.set(big, 600 * 1024);
+    const { index } = makeIndex(disk, { maxFiles: 1 });
+    index.folderScanned(ROOT, [big], false);
+    await index.settled();
+    expect(index.status().skipped.tooLarge).toBe(1);
+    index.folderRemoved(ROOT);
+    index.fileCreated(ROOT2, fresh);
+    await index.settled();
+    expect(index.entryOf(fresh)).toBeDefined();
+    expect(index.status()).toMatchObject({
+      complete: true,
+      skipped: { tooLarge: 0, fileLimit: 0 },
+    });
+  });
+
+  it('stops counting a removed folder’s file-limit skips as incompleteness', async () => {
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 3; i++) {
+      files[fileUri(`p/T${i}.java`)] = javaFile({ pkg: 'p', types: [`T${i}`] });
+    }
+    const { index } = makeIndex(memoryDisk(files), { maxFiles: 2 });
+    index.folderScanned(ROOT, Object.keys(files), false);
+    await index.settled();
+    expect(index.status()).toMatchObject({
+      complete: false,
+      skipped: { fileLimit: 1 },
+    });
+    index.folderRemoved(ROOT);
+    await index.settled();
+    expect(index.status()).toMatchObject({
+      complete: true,
+      indexed: 0,
+      skipped: { fileLimit: 0 },
+    });
   });
 });
