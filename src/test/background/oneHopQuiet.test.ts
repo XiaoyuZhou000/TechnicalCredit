@@ -38,6 +38,8 @@ const CORE_FILES = [
   'src/context/dependencyContext/build.ts',
   'src/context/dependencyContext/render.ts',
   'src/context/dependencyContext/manual.ts',
+  'src/context/dependencyContext/fingerprint.ts',
+  'src/context/dependencyContext/version.ts',
   'src/context/javaParser/summary.ts',
 ];
 
