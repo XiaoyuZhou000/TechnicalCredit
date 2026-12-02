@@ -9,6 +9,7 @@ import {
   outcomes,
   snapshot,
   ROOT,
+  ROOT2,
 } from '@/test/background/memoryWorkspace';
 
 /** Card 19: the workspace index end to end, with the real parser and an in-memory disk. */
@@ -227,5 +228,70 @@ describe('US3', () => {
     index.submit(snapshot(A1, javaFile({ pkg: 'a', imports: ['p.Q'] })));
     await index.settled();
     expect(changes).toHaveLength(1);
+  });
+});
+
+describe('first scan (card 21, FR-023)', () => {
+  it('has ended only once every folder scanned at startup has finished, and says so once', async () => {
+    const disk = memoryDisk({
+      [fileUri('p/Q.java')]: javaFile({ pkg: 'p', types: ['Q'] }),
+    });
+    const { index } = makeIndex(disk);
+    const ended: number[] = [];
+    index.onFirstScanEnded(() => ended.push(1));
+    expect(index.firstScanEnded()).toBe(false);
+    index.folderScanned(ROOT, [fileUri('p/Q.java')], false);
+    await index.settled();
+    expect(index.firstScanEnded()).toBe(true);
+    expect(ended).toEqual([1]);
+    // A later rescan of an added folder never makes it false or fires again.
+    index.folderAdded(ROOT2);
+    index.folderScanned(ROOT2, [], false);
+    await index.settled();
+    expect(index.firstScanEnded()).toBe(true);
+    expect(ended).toEqual([1]);
+  });
+
+  it('has ended, even if cut short by the file bound', async () => {
+    const disk = memoryDisk({
+      [fileUri('p/Q.java')]: javaFile({ pkg: 'p', types: ['Q'] }),
+    });
+    const { index } = makeIndex(disk);
+    index.folderScanned(ROOT, [fileUri('p/Q.java')], true);
+    await index.settled();
+    expect(index.status().complete).toBe(false);
+    expect(index.firstScanEnded()).toBe(true);
+  });
+
+  it('has ended when the workspace has no folders to scan', () => {
+    const { index } = makeIndex(memoryDisk());
+    const ended: number[] = [];
+    index.onFirstScanEnded(() => ended.push(1));
+    index.noFolders();
+    expect(index.firstScanEnded()).toBe(true);
+    expect(ended).toEqual([1]);
+    index.noFolders();
+    expect(ended).toEqual([1]);
+  });
+
+  it('has ended once disposed mid-scan', () => {
+    const { index } = makeIndex(memoryDisk());
+    const ended: number[] = [];
+    index.onFirstScanEnded(() => ended.push(1));
+    index.folderScanned(ROOT, [fileUri('p/Q.java')], false);
+    index.dispose();
+    expect(index.firstScanEnded()).toBe(true);
+    expect(ended).toEqual([1]);
+  });
+
+  it('keeps calling other listeners when one throws', () => {
+    const { index } = makeIndex(memoryDisk());
+    const ended: number[] = [];
+    index.onFirstScanEnded(() => {
+      throw new Error('listener failed');
+    });
+    index.onFirstScanEnded(() => ended.push(1));
+    index.noFolders();
+    expect(ended).toEqual([1]);
   });
 });

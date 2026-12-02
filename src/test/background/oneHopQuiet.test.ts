@@ -146,7 +146,7 @@ describe('one-hop context is quiet (polish)', () => {
     let scope: AnalysisScope = 'oneHopImports';
     const e2e = startE2E({
       script: { abstraction: answer(candidate('abstraction')) },
-      context: { index: ws.source, readText: ws.readText, scope: () => scope },
+      context: { index: ws.index, readText: ws.readText, scope: () => scope },
     });
     const doc = e2e.open('app/OrderService.java', ws.files.get(SERVICE));
     await e2e.tick(DEFAULT_QUIET_MS);

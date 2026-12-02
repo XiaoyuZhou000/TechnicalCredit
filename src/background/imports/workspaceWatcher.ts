@@ -171,7 +171,12 @@ export function startWorkspaceWatcher(
     }),
   ];
 
-  report(scan(vscode.workspace.workspaceFolders ?? []));
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  // Card 21: with nothing to scan, the first scan has ended, so nothing waits for it.
+  if (folders.length === 0) {
+    index.noFolders();
+  }
+  report(scan(folders));
 
   return vscode.Disposable.from(...listeners, {
     dispose: () => {

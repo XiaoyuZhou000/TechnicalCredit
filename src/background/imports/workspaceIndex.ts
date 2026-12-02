@@ -133,6 +133,9 @@ export class WorkspaceIndex implements SnapshotSink {
   private readonly folders = new Set<string>();
   private abortedScan = false;
   private ready = false;
+  /** Card 21: set once, when the first scan ends, however it ends; never cleared. */
+  private scanEnded = false;
+  private readonly scanEndedListeners = new Set<() => void>();
   private draining = false;
   private disposed = false;
   private parses = 0;
@@ -382,6 +385,43 @@ export class WorkspaceIndex implements SnapshotSink {
     this.live.clear();
     this.listeners.clear();
     this.releaseWaiters();
+    this.endFirstScan();
+    this.scanEndedListeners.clear();
+  }
+
+  /**
+   * Card 21 (constitution XI): whether the first workspace scan has ended, complete, cut short by
+   * a bound, or ended by disposal. Until then, one-hop resolutions may not be final.
+   */
+  firstScanEnded(): boolean {
+    return this.scanEnded;
+  }
+
+  /** Called once, when the first scan ends. Returns the unsubscribe. */
+  onFirstScanEnded(listener: () => void): () => void {
+    this.scanEndedListeners.add(listener);
+    return () => {
+      this.scanEndedListeners.delete(listener);
+    };
+  }
+
+  /** The watcher found no workspace folder, so there is no first scan to wait for. */
+  noFolders(): void {
+    this.endFirstScan();
+  }
+
+  private endFirstScan(): void {
+    if (this.scanEnded) {
+      return;
+    }
+    this.scanEnded = true;
+    for (const listener of [...this.scanEndedListeners]) {
+      try {
+        listener();
+      } catch {
+        this.log(`${this.stamp()} index first-scan listener threw`);
+      }
+    }
   }
 
   // ---- Queue ----
@@ -535,6 +575,7 @@ export class WorkspaceIndex implements SnapshotSink {
       this.pendingScans--;
       if (this.pendingScans === 0) {
         this.ready = true;
+        this.endFirstScan();
         this.log(this.readyLine());
         // Files already open get their first line now; during the scan their answers were provisional.
         this.logSummaries();
