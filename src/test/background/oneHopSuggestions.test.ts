@@ -1,4 +1,5 @@
 import type { DetectorFinding } from '@/background/detector/detector';
+import { hintTitle } from '@/background/suggestions/suggestionPresenter';
 import type { DeliveredResult } from '@/background/scheduler/scheduler';
 import { SuggestionStore } from '@/background/suggestions/suggestionStore';
 import type { AnalysisScope } from '@/context/dependencyContext/types';
@@ -73,5 +74,29 @@ describe('one-hop results in the suggestion store (US4)', () => {
     const store = new SuggestionStore();
     await store.deliver(delivery(true));
     expect(store.suggestionsFor(QUERY)).toEqual([]);
+  });
+});
+
+describe('the unreadable-dependency note (card 21, FR-025)', () => {
+  it('carries the count to the suggestion and its hint title', async () => {
+    const store = new SuggestionStore({ scope: () => 'oneHopImports' });
+    await store.deliver({ ...delivery(true), unreadableDependencies: 2 });
+    const [suggestion] = store.suggestionsFor(QUERY);
+    expect(suggestion?.unreadableDependencies).toBe(2);
+    expect(hintTitle(false, 2)).toBe(
+      "$(lightbulb) TC suggestion available · context incomplete: 2 imported files couldn't be read",
+    );
+    expect(hintTitle(true, 1)).toBe(
+      "$(beaker) Mock suggestion (not real TC advice) · context incomplete: 1 imported file couldn't be read",
+    );
+  });
+
+  it('leaves the title unchanged without it', async () => {
+    const store = new SuggestionStore({ scope: () => 'oneHopImports' });
+    await store.deliver(delivery(true));
+    const [suggestion] = store.suggestionsFor(QUERY);
+    expect(suggestion?.unreadableDependencies).toBeUndefined();
+    expect(hintTitle(false)).toBe('$(lightbulb) TC suggestion available');
+    expect(hintTitle(false, 0)).toBe('$(lightbulb) TC suggestion available');
   });
 });

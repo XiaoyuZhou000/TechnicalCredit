@@ -33,6 +33,8 @@ export interface Suggestion {
     readonly contentHash: string;
     readonly detectorVersion: string;
   };
+  /** Card 21: imported files its one-hop context couldn't read, for the hint's note. */
+  readonly unreadableDependencies?: number;
 }
 
 interface StoredResult {
@@ -42,6 +44,8 @@ interface StoredResult {
   readonly typeKeys: ReadonlyMap<number, TypeIdentity>;
   /** Card 20: computed with one-hop context, so current only under one-hop scope. */
   readonly withContext: boolean;
+  /** Card 21: imported files its context couldn't read; 0 when it read them all. */
+  readonly unreadableDependencies: number;
 }
 
 const noKeys: TypeKeys = () => Promise.resolve(new Map());
@@ -109,6 +113,7 @@ export class SuggestionStore {
       findings: delivery.findings,
       typeKeys: keys,
       withContext: delivery.withContext === true,
+      unreadableDependencies: delivery.unreadableDependencies ?? 0,
     });
     this.notify();
   }
@@ -149,6 +154,9 @@ export class SuggestionStore {
           identity: Object.freeze({
             contentHash: stored.contentHash,
             detectorVersion: stored.detectorVersion,
+          }),
+          ...(stored.unreadableDependencies > 0 && {
+            unreadableDependencies: stored.unreadableDependencies,
           }),
         });
       });

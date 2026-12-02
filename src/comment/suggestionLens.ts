@@ -66,7 +66,10 @@ export class SuggestionLens
           new vscode.CodeLens(
             new vscode.Range(suggestion.line, 0, suggestion.line, 0),
             {
-              title: hintTitle(suggestion.mock),
+              title: hintTitle(
+                suggestion.mock,
+                suggestion.unreadableDependencies,
+              ),
               command: PREVIEW_SUGGESTION_COMMAND,
               arguments: [uri, suggestion.line],
             },
