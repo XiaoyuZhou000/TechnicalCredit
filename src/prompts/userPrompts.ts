@@ -23,11 +23,13 @@ export function createUserPrompt(
   // Card 20: without context, the prompt above is the single-file prompt, byte for byte.
   return dependencies === undefined
     ? prompt
-    : `${prompt}\n${dependencySection(dependencies)}`;
+    : `${prompt}\n${createDependencySection(dependencies)}`;
 }
 
 /** Card 20 (research R6): read-only context, after A's construct, honest about what is missing. */
-function dependencySection(dependencies: DependencyContext): string {
+export function createDependencySection(
+  dependencies: DependencyContext,
+): string {
   const omissions = describeOmissions(dependencies.omitted);
   return [
     'Dependency context (read-only; analyse only the construct above, and report no finding for these files):',

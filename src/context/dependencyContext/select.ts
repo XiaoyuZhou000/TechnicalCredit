@@ -3,6 +3,7 @@ import type {
   IndexStatus,
   ResolutionView,
 } from '@/background/imports/types';
+import { analysisFingerprint } from '@/context/dependencyContext/fingerprint';
 import type { ContextLimits } from '@/context/dependencyContext/limits';
 import {
   describeOmissions,
@@ -13,6 +14,7 @@ import {
   type OmissionReason,
   type Omissions,
 } from '@/context/dependencyContext/types';
+import { CONTEXT_VERSION } from '@/context/dependencyContext/version';
 
 /** What context selection needs from card 19's index; `WorkspaceIndex` satisfies it. */
 export interface ImportSource {
@@ -59,6 +61,7 @@ export function selectDependencies(
   scope: AnalysisScope,
   index: ImportSource,
   limits: ContextLimits,
+  contextVersion: string = CONTEXT_VERSION,
 ): SelectionOutcome {
   if (scope !== 'oneHopImports') {
     return NONE;
@@ -119,7 +122,18 @@ export function selectDependencies(
     return { selection: undefined, report };
   }
   return {
-    selection: { candidates, omitted, indexIncomplete, scope: 'oneHopImports' },
+    selection: {
+      candidates,
+      omitted,
+      indexIncomplete,
+      scope: 'oneHopImports',
+      // Card 21: computed here, once per decision, and carried with the work it starts.
+      fingerprint: analysisFingerprint(
+        target.contentHash,
+        { candidates, omitted, indexIncomplete },
+        contextVersion,
+      ),
+    },
     report,
   };
 }

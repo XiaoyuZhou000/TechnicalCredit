@@ -1,6 +1,10 @@
 import { performance } from 'perf_hooks';
 
-import { buildDependencyContext } from '@/context/dependencyContext/build';
+import {
+  buildDependencyContext,
+  identityOf,
+  promptContext,
+} from '@/context/dependencyContext/build';
 import {
   DEFAULT_CONTEXT_LIMITS,
   contextLimits,
@@ -301,6 +305,7 @@ describe('bounds and omissions (US3)', () => {
     const context = await build(ws, select(ws));
     expect(context?.summaries.map((s) => s.uri)).toEqual([REPOSITORY]);
     expect(context?.omitted).toMatchObject({ unavailable: 1 });
+    expect(context?.unreadable).toBe(1);
   });
 
   it('omits a dependency with syntax errors (clarification Q5)', async () => {
@@ -314,13 +319,27 @@ describe('bounds and omissions (US3)', () => {
     expect(ws.readCount(BROKEN)).toBe(1);
   });
 
-  it('omits a dependency whose text changed since selection (FR-016)', async () => {
+  it('summarises a dependency that changed since selection from the text read (card 21, Q5)', async () => {
     const ws = await oneHopWorkspace();
     const selection = select(ws);
-    ws.setOpenText(ORDER, `${ws.files.get(ORDER) ?? ''}\n// edited`);
+    const edited = `${ws.files.get(ORDER) ?? ''}\n// edited`;
+    ws.setOpenText(ORDER, edited);
     const context = await build(ws, selection);
-    expect(context?.summaries.map((s) => s.uri)).toEqual([REPOSITORY]);
-    expect(context?.omitted).toMatchObject({ changed: 1 });
+    expect(context?.summaries.map((s) => s.uri)).toEqual([ORDER, REPOSITORY]);
+    expect(context?.summaries[0]?.contentHash).toBe(ws.hash(edited));
+    expect(context?.changed).toBe(1);
+    expect(context?.omitted).toEqual({ external: 1 });
+    if (context === undefined) {
+      throw new Error('expected a context');
+    }
+    expect(identityOf(context).read).toEqual([
+      { uri: ORDER, contentHash: ws.hash(edited) },
+      {
+        uri: REPOSITORY,
+        contentHash: ws.index.entryOf(REPOSITORY)?.contentHash,
+      },
+    ]);
+    expect(identityOf(context).changed).toBe(1);
   });
 
   it('is whole when nothing was left out and the index was complete', async () => {
@@ -337,11 +356,19 @@ describe('bounds and omissions (US3)', () => {
     expect((await build(ws, selection))?.partial).toBe(true);
   });
 
-  it('resolves undefined when every dependency was left out', async () => {
+  it('records what it read even when every dependency was left out (card 21)', async () => {
     const ws = await oneHopWorkspace();
     ws.makeUnreadable(ORDER);
     ws.makeUnreadable(REPOSITORY);
-    expect(await build(ws, select(ws))).toBeUndefined();
+    const context = await build(ws, select(ws));
+    expect(context?.summaries).toEqual([]);
+    expect(context?.unreadable).toBe(2);
+    expect(context?.read).toEqual([
+      { uri: ORDER, contentHash: null },
+      { uri: REPOSITORY, contentHash: null },
+    ]);
+    // With nothing summarised, the prompt carries no context (FR-018).
+    expect(promptContext(context)).toBeUndefined();
   });
 
   it('stays within every limit (SC-002)', async () => {

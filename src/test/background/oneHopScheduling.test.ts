@@ -62,6 +62,7 @@ function selection(uri: string): ContextSelection {
     omitted: {},
     indexIncomplete: false,
     scope: 'oneHopImports',
+    fingerprint: `fp-${uri}`,
   };
 }
 

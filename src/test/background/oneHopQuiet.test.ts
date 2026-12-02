@@ -51,7 +51,11 @@ function importGraph(entry: string): { files: string[]; packages: string[] } {
       continue;
     }
     files.add(file);
-    const text = fs.readFileSync(path.join(ROOT_DIR, file), 'utf8');
+    // A type-only import is erased at build time, so it loads nothing at run time
+    // (constitution I counts a module as core if Jest's node environment can load it).
+    const text = fs
+      .readFileSync(path.join(ROOT_DIR, file), 'utf8')
+      .replace(/import\s+type\s[^;]*;/g, '');
     for (const [, specifier] of text.matchAll(/(?:from|import)\s+'([^']+)'/g)) {
       if (specifier === undefined) {
         continue;

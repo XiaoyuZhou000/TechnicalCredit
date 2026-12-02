@@ -1,5 +1,6 @@
 import {
   buildDependencyContext,
+  promptContext,
   type BuildDeps,
 } from '@/context/dependencyContext/build';
 import {
@@ -46,10 +47,12 @@ export async function manualDependencyContext(
     return undefined;
   }
   // The command offers no cancel, so its build is never aborted.
-  return buildDependencyContext(
-    target.fileUri,
-    selection,
-    deps,
-    new AbortController().signal,
+  return promptContext(
+    await buildDependencyContext(
+      target.fileUri,
+      selection,
+      deps,
+      new AbortController().signal,
+    ),
   );
 }
