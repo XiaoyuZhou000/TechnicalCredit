@@ -9,6 +9,7 @@ import {
   extractInterfaceMetrics,
 } from './extractors';
 import { outlineOf, type OutlineResult } from './outline';
+import { summaryOf, type SummaryResult } from './summary';
 
 export type { ConstructMetrics } from './types';
 export type {
@@ -18,6 +19,7 @@ export type {
   OutlineImport,
   OutlineResult,
 } from './outline';
+export type { SummaryResult } from './summary';
 
 let _parserPromise: Promise<Parser> | null = null;
 
@@ -192,6 +194,31 @@ export async function extractOutline(source: string): Promise<OutlineResult> {
   } catch (e) {
     console.error(
       'outline extraction failed:',
+      e instanceof Error ? e.message : String(e),
+    );
+    return { ok: false };
+  }
+}
+
+/**
+ * Card 20: a dependency's structure for one-hop context, from one parse of its text; the tree is
+ * freed afterwards. Never throws, and never logs file text; a parser problem gives `{ ok: false }`.
+ */
+export async function extractSummary(source: string): Promise<SummaryResult> {
+  try {
+    const parser = await getParser();
+    const tree = parser.parse(source);
+    if (!tree) {
+      return { ok: false };
+    }
+    try {
+      return summaryOf(tree.rootNode);
+    } finally {
+      tree.delete();
+    }
+  } catch (e) {
+    console.error(
+      'summary extraction failed:',
       e instanceof Error ? e.message : String(e),
     );
     return { ok: false };

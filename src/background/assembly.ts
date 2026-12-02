@@ -28,6 +28,18 @@ import {
   Scheduler,
 } from '@/background/scheduler/scheduler';
 import { RequestTimeline } from '@/background/scheduler/timeline';
+import { buildDependencyContext } from '@/context/dependencyContext/build';
+import {
+  DEFAULT_CONTEXT_LIMITS,
+  type ContextLimits,
+} from '@/context/dependencyContext/limits';
+import {
+  describeSelection,
+  selectDependencies,
+  type ImportSource,
+} from '@/context/dependencyContext/select';
+import type { AnalysisScope } from '@/context/dependencyContext/types';
+import { extractSummary } from '@/context/javaParser';
 import { SuggestionPresenter } from '@/background/suggestions/suggestionPresenter';
 import { SuggestionStore } from '@/background/suggestions/suggestionStore';
 import { typeKeysFor } from '@/background/suggestions/typeKeys';
@@ -64,6 +76,18 @@ export interface BackgroundDeps {
   readonly mockVersion: string;
   /** The workspace a file URI belongs to, as the file-event monitor reports it. */
   readonly workspaceIdOf: (fileUri: string) => string;
+  /**
+   * Card 20: one-hop dependency context. Absent (the card 18 end-to-end suite, and any caller
+   * that predates card 20), every analysis takes the single-file path.
+   */
+  readonly context?: {
+    readonly index: ImportSource;
+    /** An open document's latest text, else the disk's; `undefined` when unreadable. */
+    readonly readText: (uri: string) => Promise<string | undefined>;
+    /** The analysis scope now, read at every selection. */
+    readonly scope: () => AnalysisScope;
+    readonly limits?: ContextLimits;
+  };
 }
 
 export interface BackgroundAssembly {
@@ -113,12 +137,32 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
   });
   // Card 14: the same detection core as the manual command. Card 15: every billed request passes
   // the controller, which counts it.
+  const stamp = (line: string): string =>
+    `${new Date(clock.now()).toISOString()} ${line}`;
+  const context = deps.context;
+  const limits = context?.limits ?? DEFAULT_CONTEXT_LIMITS;
   const real = new RealDetector({
     client: live.wrap(deps.client),
     adrsFor: deps.adrsFor,
     clock,
     fileNameOf: deps.fileNameOf,
     maxTypes: MAX_LIVE_TYPES,
+    // Card 20: summaries are built once per analysis, after the live gate let it run.
+    ...(context !== undefined && {
+      buildContext: (selection, signal, fileUri) =>
+        buildDependencyContext(
+          fileUri,
+          selection,
+          {
+            readText: context.readText,
+            hash: sha256Hex,
+            summarise: extractSummary,
+            limits,
+            log: (line) => log(stamp(line)),
+          },
+          signal,
+        ),
+    }),
   });
   const detector = new BackgroundDetector({
     mock,
@@ -132,8 +176,6 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
     },
     liveSession: () => live.begin(),
   });
-  const stamp = (line: string): string =>
-    `${new Date(clock.now()).toISOString()} ${line}`;
   let loggedGate: LiveGateReason | 'open' | undefined;
   const logGate = (): void => {
     if (detector.mode !== 'real') {
@@ -162,7 +204,10 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
     log: (line) => log(stamp(line)),
   });
   // Card 17: the one boundary through which fresh results and cache hits reach the labeling UI.
-  const suggestions = new SuggestionStore({ typeKeys: typeKeysFor });
+  const suggestions = new SuggestionStore({
+    typeKeys: typeKeysFor,
+    ...(context !== undefined && { scope: context.scope }),
+  });
   const scheduler = new Scheduler({
     inner: createLoggingSink(log),
     detector,
@@ -176,6 +221,21 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
     observer: timeline,
     admission: modeAdmission({ detector, controller: live }),
     onDelivery: (delivery) => void suggestions.deliver(delivery),
+    // Card 20: decided at every cache decision, from the index's metadata only.
+    ...(context !== undefined && {
+      selectContext: (snapshot) => {
+        const { selection, report } = selectDependencies(
+          snapshot,
+          context.scope(),
+          context.index,
+          limits,
+        );
+        if (report !== undefined) {
+          log(stamp(describeSelection(snapshot.fileUri, report)));
+        }
+        return selection;
+      },
+    }),
   });
   const presenter = new SuggestionPresenter({
     store: suggestions,

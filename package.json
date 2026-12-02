@@ -96,6 +96,42 @@
           ],
           "default": "mock",
           "description": "Which detector background analysis uses. Switching makes open Java files re-analyse under the other detector; results never mix."
+        },
+        "technicalcredit.background.analysisScope": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "currentFile",
+            "oneHopImports"
+          ],
+          "enumItemLabels": [
+            "Current file only",
+            "Current file and its direct imports"
+          ],
+          "enumDescriptions": [
+            "Analyse only the current Java file.",
+            "Analyse the current file, with a short, read-only summary of the workspace files it directly imports as context (at most 8 files). Findings stay in the current file."
+          ],
+          "default": "currentFile",
+          "markdownDescription": "What background analysis looks at. A user setting only: a workspace or folder can't set it. A change applies from the next analysis and starts none by itself. Results that use imports as context aren't cached yet."
+        },
+        "technicalcredit.background.mftcApplicability": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "backgroundOnly",
+            "backgroundAndManual"
+          ],
+          "enumItemLabels": [
+            "Background analysis only",
+            "Background and manual analysis"
+          ],
+          "enumDescriptions": [
+            "Direct imports are used as context in background analysis only; \"Analyse for TC\" is unchanged.",
+            "Direct imports are also used as context by \"Analyse for TC\"."
+          ],
+          "default": "backgroundOnly",
+          "markdownDescription": "Whether the `#technicalcredit.background.analysisScope#` choice also applies to the manual \"Analyse for TC\" command. A user setting only: a workspace or folder can't set it."
         }
       }
     }

@@ -4,6 +4,7 @@ import {
 } from '@/background/detector/detector';
 import type { TCResult } from '@/comment/tcResult';
 import type { TcContext } from '@/context/buildContext';
+import type { DependencyContext } from '@/context/dependencyContext/types';
 import type { AdrSummary } from '@/context/findAdrs';
 import { resolveAdrId } from '@/context/resolveAdrId';
 import {
@@ -34,6 +35,11 @@ export interface DetectionRequest {
   readonly context: TcContext;
   /** Found by the caller; may be empty, which skips ADR matching. */
   readonly adrs: readonly AdrSummary[];
+  /**
+   * Card 20: one-hop context for the heuristic prompts only. Absent, every prompt is exactly the
+   * single-file prompt.
+   */
+  readonly dependencies?: DependencyContext;
 }
 
 /** The service always makes its calls, so it never skips; only a `Detector` does (card 14). */
@@ -129,7 +135,8 @@ export async function detectTechnicalCredit(
     Promise.race([work, aborted]);
 
   try {
-    const userPrompt = createUserPrompt(request.context);
+    // Card 20: context reaches the heuristic prompt only; ADR matching is unchanged.
+    const userPrompt = createUserPrompt(request.context, request.dependencies);
     const answers = await phase(
       Promise.all(
         HEURISTIC_CATEGORIES.map((category) =>

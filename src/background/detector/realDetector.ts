@@ -13,6 +13,12 @@ import {
   type FingerprintInputs,
 } from '@/background/detector/fingerprint';
 import type { Clock } from '@/background/scheduler/clock';
+import { identityOf } from '@/context/dependencyContext/build';
+import type {
+  ContextIdentity,
+  ContextSelection,
+  DependencyContext,
+} from '@/context/dependencyContext/types';
 import {
   enumerateConstructs,
   type EnumerationResult,
@@ -64,6 +70,15 @@ export interface RealDetectorOptions {
    * `MAX_LIVE_TYPES`.
    */
   readonly maxTypes?: number;
+  /**
+   * Card 20: builds the one-hop context for an input that carries a selection, once per
+   * analysis. Absent, or for an input without a selection, the single-file path is unchanged.
+   */
+  readonly buildContext?: (
+    selection: ContextSelection,
+    signal: AbortSignal,
+    fileUri: string,
+  ) => Promise<DependencyContext | undefined>;
 }
 
 function defaultFileName(fileUri: string): string {
@@ -99,6 +114,7 @@ export class RealDetector implements Detector {
   private readonly enumerate: NonNullable<RealDetectorOptions['enumerate']>;
   private readonly clock: RealDetectorOptions['clock'];
   private readonly maxTypes?: number;
+  private readonly buildContext: RealDetectorOptions['buildContext'];
 
   constructor(options: RealDetectorOptions) {
     this.client = options.client;
@@ -107,6 +123,7 @@ export class RealDetector implements Detector {
     this.fileNameOf = options.fileNameOf ?? defaultFileName;
     this.enumerate = options.enumerate ?? enumerateConstructs;
     this.maxTypes = options.maxTypes;
+    this.buildContext = options.buildContext;
     this.version = detectorFingerprint(
       options.fingerprintInputs ?? currentFingerprintInputs(),
     );
@@ -186,13 +203,27 @@ export class RealDetector implements Detector {
     );
     const callSignal = AbortSignal.any([signal, timer.signal]);
     try {
+      // Card 20: built once, inside the file's time limit, and sent with every construct.
+      let dependencies: DependencyContext | undefined;
+      if (input.dependencies !== undefined && this.buildContext !== undefined) {
+        dependencies = await this.buildContext(
+          input.dependencies,
+          callSignal,
+          input.fileUri,
+        );
+        if (callSignal.aborted) {
+          return failureFromAbort(callSignal);
+        }
+      }
       const findings: DetectorFinding[] = [];
       for (const construct of constructs) {
         if (callSignal.aborted) {
           return failureFromAbort(callSignal);
         }
         const outcome = await detectTechnicalCredit(
-          { context: construct.context, adrs },
+          dependencies === undefined
+            ? { context: construct.context, adrs }
+            : { context: construct.context, adrs, dependencies },
           this.client,
           callSignal,
         );
@@ -207,19 +238,26 @@ export class RealDetector implements Detector {
       if (callSignal.aborted) {
         return failureFromAbort(callSignal);
       }
-      return this.success(findings);
+      return this.success(
+        findings,
+        dependencies === undefined ? undefined : identityOf(dependencies),
+      );
     } finally {
       this.clock.clearTimeout(handle);
     }
   }
 
-  private success(findings: readonly DetectorFinding[]): DetectorResult {
+  private success(
+    findings: readonly DetectorFinding[],
+    context?: ContextIdentity,
+  ): DetectorResult {
     return {
       ok: true,
       output: {
         detectorId: this.id,
         detectorVersion: this.version,
         findings,
+        ...(context === undefined ? {} : { context }),
       },
     };
   }

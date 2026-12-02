@@ -1,4 +1,8 @@
 import type { TCResult } from '@/comment/tcResult';
+import type {
+  ContextIdentity,
+  ContextSelection,
+} from '@/context/dependencyContext/types';
 
 /** One immutable snapshot of a supported file, handed to a detector for analysis. */
 export interface DetectorInput {
@@ -13,6 +17,11 @@ export interface DetectorInput {
   /** 64 lowercase hex characters (SHA-256 of `content`), computed by the caller before the call. */
   readonly contentHash: string;
   readonly content: string;
+  /**
+   * Card 20: the one-hop dependencies chosen at the scheduler's last cache decision, under
+   * one-hop scope only. Absent on the single-file path, which is then unchanged.
+   */
+  readonly dependencies?: ContextSelection;
 }
 
 /** One Technical Credit finding. */
@@ -32,6 +41,8 @@ export interface DetectorOutput {
   readonly detectorVersion: string;
   /** May be empty: finding nothing is a valid, cacheable success. */
   readonly findings: readonly DetectorFinding[];
+  /** Card 20: the dependency context the analysis carried, when it carried one. */
+  readonly context?: ContextIdentity;
 }
 
 /**

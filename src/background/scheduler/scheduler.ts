@@ -20,6 +20,7 @@ import type {
   TransitionSubject,
   WaitSplit,
 } from '@/background/scheduler/timeline';
+import type { ContextSelection } from '@/context/dependencyContext/types';
 
 /**
  * Card 06's quiet period after a file's last change. Kept at 3 s on card 15A: the replay shows
@@ -105,6 +106,17 @@ export interface SchedulerOptions {
   readonly observer?: SchedulerObserver;
   /** Card 15: asked before each call takes a slot; absent means every call is admitted. */
   readonly admission?: Admission;
+  /**
+   * Card 20: asked at every cache decision. A selection means the analysis carries one-hop
+   * context: the cache is neither consulted nor written for it (until MFTC-21), and the
+   * selection from the decision that starts the call goes into its input. Absent, or returning
+   * `undefined`, every rule is unchanged.
+   */
+  readonly selectContext?: (snapshot: {
+    readonly workspaceId: string;
+    readonly fileUri: string;
+    readonly contentHash: string;
+  }) => ContextSelection | undefined;
 }
 
 /** Never carries file text, so it is safe to log or keep. */
@@ -122,6 +134,11 @@ export interface DeliveredResult {
   readonly detectorVersion: string;
   readonly findings: readonly DetectorFinding[];
   readonly source: 'detector' | 'cache';
+  /**
+   * Card 20: `true` when the analysis carried a one-hop selection, so the result is shown only
+   * under one-hop scope. Absent on the single-file path; a cache hit never has one.
+   */
+  readonly withContext?: true;
 }
 
 export interface SettledRequest {
@@ -259,6 +276,8 @@ interface ActiveRequest {
   readonly contentHash: string;
   readonly detectorVersion: string;
   readonly controller: AbortController;
+  /** Card 20: the one-hop selection the call carries; its result is never stored. */
+  readonly dependencies?: ContextSelection;
 }
 
 interface PendingSnapshot {
@@ -380,6 +399,7 @@ export class Scheduler implements SnapshotSink {
   private readonly maxConcurrent: number;
   private readonly onSettled?: (event: SettledRequest) => void;
   private readonly onDelivery?: (delivery: DeliveredResult) => void;
+  private readonly selectContext: SchedulerOptions['selectContext'];
   private readonly observer?: SchedulerObserver;
   private readonly admission?: Admission;
   private readonly stopAdmission?: () => void;
@@ -427,6 +447,7 @@ export class Scheduler implements SnapshotSink {
     );
     this.onSettled = options.onSettled;
     this.onDelivery = options.onDelivery;
+    this.selectContext = options.selectContext;
     this.observer = options.observer;
     this.admission = options.admission;
     this.stopAdmission = this.admission?.onChange(() => {
@@ -994,7 +1015,7 @@ export class Scheduler implements SnapshotSink {
     }
     // A newer change moved the deadline: no longer due, so it gives up its place (rule 11).
     this.dequeue(state);
-    if (this.isQuiet(state) && this.lookup(state, next)) {
+    if (this.isQuiet(state) && this.decide(state, next).hit) {
       state.pending = undefined;
       this.cancelWakeup(state);
       return false;
@@ -1106,6 +1127,27 @@ export class Scheduler implements SnapshotSink {
     }
   }
 
+  /**
+   * The cache decision. Card 20: with a one-hop selection the cache isn't consulted, and the
+   * selection is returned for the call this decision may start.
+   */
+  private decide(
+    state: FileState,
+    item: PendingSnapshot,
+    recheck = false,
+  ): { readonly hit: boolean; readonly selection?: ContextSelection } {
+    const selection = this.selectContext?.({
+      workspaceId: item.snapshot.workspaceId,
+      fileUri: item.snapshot.fileUri,
+      contentHash: item.contentHash,
+    });
+    if (selection !== undefined) {
+      this.line(`cache bypass (one-hop context) ${this.suffix(item)}`);
+      return { hit: false, selection };
+    }
+    return { hit: this.lookup(state, item, recheck) };
+  }
+
   /** Looks the content up and logs the outcome; true on a hit. */
   private lookup(
     state: FileState,
@@ -1162,7 +1204,8 @@ export class Scheduler implements SnapshotSink {
       fromQueue !== undefined &&
       fromQueue.missedHash === item.contentHash &&
       fromQueue.missedVersion === this.detector.version;
-    if (this.lookup(state, item, recheck)) {
+    const decision = this.decide(state, item, recheck);
+    if (decision.hit) {
       this.dequeue(state);
       return false;
     }
@@ -1175,7 +1218,7 @@ export class Scheduler implements SnapshotSink {
       this.enqueue(state, item, refusal);
       return false;
     }
-    this.start(state, item);
+    this.start(state, item, decision.selection);
     return true;
   }
 
@@ -1260,7 +1303,11 @@ export class Scheduler implements SnapshotSink {
     }
   }
 
-  private start(state: FileState, item: PendingSnapshot): void {
+  private start(
+    state: FileState,
+    item: PendingSnapshot,
+    dependencies?: ContextSelection,
+  ): void {
     const { snapshot, contentHash } = item;
     const active: ActiveRequest = {
       n: ++this.requests,
@@ -1269,6 +1316,7 @@ export class Scheduler implements SnapshotSink {
       detectorVersion: this.detector.version,
       controller: new AbortController(),
       ...(item.liveRetry === true && { liveRetry: true }),
+      ...(dependencies !== undefined && { dependencies }),
     };
     state.active = active;
     this.runningCount++;
@@ -1290,6 +1338,7 @@ export class Scheduler implements SnapshotSink {
           version: snapshot.version,
           contentHash,
           content: snapshot.content,
+          ...(dependencies !== undefined && { dependencies }),
         },
         active.controller.signal,
       );
@@ -1364,6 +1413,7 @@ export class Scheduler implements SnapshotSink {
     detectorVersion: string,
     findings: readonly DetectorFinding[],
     source: DeliveredResult['source'],
+    withContext = false,
   ): void {
     if (this.onDelivery === undefined) {
       return;
@@ -1378,6 +1428,7 @@ export class Scheduler implements SnapshotSink {
         detectorVersion,
         findings,
         source,
+        ...(withContext && { withContext: true as const }),
       });
     } catch (error) {
       this.line(`delivery listener error: ${messageOf(error)}`);
@@ -1425,7 +1476,20 @@ export class Scheduler implements SnapshotSink {
 
     let stored = false;
     let eligible = false;
-    if (result.ok) {
+    if (result.ok && active.dependencies !== undefined) {
+      // Card 20 (until MFTC-21): the cache key covers A's content only, so a result computed
+      // with dependency context is delivered but never stored.
+      this.line(
+        `not stored (one-hop context) ${this.suffix(active, active.detectorVersion)}`,
+      );
+      eligible =
+        active.contentHash === state.latestHash &&
+        active.detectorVersion === this.detector.version &&
+        state.open;
+      this.line(
+        `result ${eligible ? 'current' : 'stale'} #${active.n} v${snapshot.version} ${snapshot.fileUri}`,
+      );
+    } else if (result.ok) {
       // Stored under the content actually analysed, and before release, so the next lookup
       // for this file already sees it. A stale result is still correct for its own content,
       // but must never evict the result for the file's current or pending content (card 16A).
@@ -1505,6 +1569,7 @@ export class Scheduler implements SnapshotSink {
         active.detectorVersion,
         result.output.findings,
         'detector',
+        active.dependencies !== undefined,
       );
     }
     const subject = this.subjectOf(state, active);
