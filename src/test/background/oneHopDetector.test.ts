@@ -187,6 +187,15 @@ describe('one-hop context in the real detector (US1)', () => {
         },
       ],
       omitted: { external: 1 },
+      read: [
+        { uri: ORDER, contentHash: ws.index.entryOf(ORDER)?.contentHash },
+        {
+          uri: REPOSITORY,
+          contentHash: ws.index.entryOf(REPOSITORY)?.contentHash,
+        },
+      ],
+      changed: 0,
+      unreadable: 0,
     });
     expect(ws.readCount(AUDIT)).toBe(0);
   });

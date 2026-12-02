@@ -52,6 +52,9 @@ const DEPS: DependencyContext = {
   omitted: {},
   partial: false,
   chars: 0,
+  changed: 0,
+  unreadable: 0,
+  read: [],
 };
 
 const HEADING =

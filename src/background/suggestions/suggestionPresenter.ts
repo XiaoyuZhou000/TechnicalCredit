@@ -8,10 +8,14 @@ import {
 import type { PendingOutcome } from '@/comment/pendingPreviews';
 
 /** A hint's title; a mock one says plainly that it isn't real Technical Credit advice. */
-export function hintTitle(mock: boolean): string {
-  return mock
+export function hintTitle(mock: boolean, unreadableDependencies = 0): string {
+  const title = mock
     ? '$(beaker) Mock suggestion (not real TC advice)'
     : '$(lightbulb) TC suggestion available';
+  // Card 21 (FR-025): a count only, so the hint stays metadata-only, as the logs do.
+  return unreadableDependencies > 0
+    ? `${title} · context incomplete: ${unreadableDependencies} imported ${unreadableDependencies === 1 ? 'file' : 'files'} couldn't be read`
+    : title;
 }
 
 /** The open document, as the editor sees it when the engineer clicks a hint. */

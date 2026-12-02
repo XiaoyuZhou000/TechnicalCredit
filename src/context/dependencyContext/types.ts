@@ -19,8 +19,7 @@ export type ContextReason =
   | 'file-limit'
   | 'budget'
   | 'unavailable'
-  | 'syntax-errors'
-  | 'changed';
+  | 'syntax-errors';
 
 /**
  * Card 19's reason kinds (`REASON_KINDS` in `@/background/imports/types`), repeated here so the
@@ -47,7 +46,6 @@ export const OMISSION_ORDER: readonly OmissionReason[] = [
   'budget',
   'unavailable',
   'syntax-errors',
-  'changed',
 ];
 
 /** Counts by reason; a reason is present only with a count above zero. */
@@ -71,6 +69,8 @@ export interface ContextSelection {
   /** The index hadn't finished its scan, so `external` and `unresolved` may not be final. */
   readonly indexIncomplete: boolean;
   readonly scope: 'oneHopImports';
+  /** Card 21: the analysis fingerprint this selection's result is filed under. */
+  readonly fingerprint: string;
 }
 
 /** One dependency, as structure only. */
@@ -86,16 +86,25 @@ export interface DependencySummary {
 
 /** What one analysis sends with every construct of A. */
 export interface DependencyContext {
-  /** At least one, in candidate order. */
+  /** In candidate order; may be empty, which the prompt treats as no context. */
   readonly summaries: readonly DependencySummary[];
   readonly omitted: Omissions;
   /** Something was left out or cut short, or the index was incomplete. */
   readonly partial: boolean;
   /** Total size of the summaries, in characters. */
   readonly chars: number;
+  /** Card 21: summaries whose text no longer had the hash selected (the result is stale). */
+  readonly changed: number;
+  /** Card 21: dependencies that couldn't be read, so left out as `unavailable`. */
+  readonly unreadable: number;
+  /** Card 21: every candidate with the hash of the text read, or `null` when unreadable. */
+  readonly read: readonly {
+    readonly uri: string;
+    readonly contentHash: string | null;
+  }[];
 }
 
-/** What a result records about the context it carried; what MFTC-21 will fingerprint. */
+/** What a result records about the context it carried. */
 export interface ContextIdentity {
   readonly scope: 'oneHopImports';
   readonly summarised: readonly {
@@ -103,6 +112,16 @@ export interface ContextIdentity {
     readonly contentHash: string;
   }[];
   readonly omitted: Omissions;
+  /**
+   * Card 21: every candidate, in candidate order, with the hash of the text actually read, or
+   * `null` when it couldn't be read. A stale result is stored under the fingerprint of these.
+   */
+  readonly read: readonly {
+    readonly uri: string;
+    readonly contentHash: string | null;
+  }[];
+  readonly changed: number;
+  readonly unreadable: number;
 }
 
 /** `reason=count` pairs in `OMISSION_ORDER`, space-separated; empty when nothing was omitted. */

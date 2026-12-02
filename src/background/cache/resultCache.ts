@@ -47,7 +47,7 @@ export interface PruneOutcome {
   readonly failures: number;
 }
 
-/** Everything a lookup must match before a stored result may be reused. */
+/** Everything a lookup must match before a stored result may be reused. Card 21: `contentHash` holds the analysis fingerprint, which is the content hash itself for a single-file analysis. */
 export interface CacheIdentity {
   readonly workspaceId: string;
   readonly fileUri: string;

@@ -29,10 +29,13 @@ export interface BuildDeps {
 
 /**
  * Card 20 (research R2): the context one analysis sends with every construct of A, built once
- * from its selection. A summary is made only from the exact text the selection names (otherwise
- * `changed`), never from a parse with syntax errors, and within the per-summary and total
- * limits. Never throws; an abort resolves `undefined`, and so does a selection whose every
- * dependency was left out, which leaves the prompt the single-file prompt (FR-018).
+ * from its selection, never from a parse with syntax errors, and within the per-summary and
+ * total limits. Card 21 (clarification Q5): a dependency whose text no longer has the selected
+ * hash is summarised from the text actually read, under that text's hash, and counted in
+ * `changed`, which makes the result stale; one that can't be read is left out as `unavailable`
+ * and counted in `unreadable`. Never throws, and an abort resolves `undefined`. Otherwise it
+ * always returns a context, which may have no summaries; callers treat that as no context in
+ * the prompt (FR-018) while still recording what was read.
  */
 export async function buildDependencyContext(
   fileUri: string,
@@ -47,7 +50,10 @@ export async function buildDependencyContext(
     omitted[reason] = (omitted[reason] ?? 0) + 1;
   };
   const summaries: DependencySummary[] = [];
+  const read: { uri: string; contentHash: string | null }[] = [];
   let chars = 0;
+  let changed = 0;
+  let unreadable = 0;
   for (const candidate of selection.candidates) {
     if (signal.aborted) {
       return undefined;
@@ -62,12 +68,15 @@ export async function buildDependencyContext(
       return undefined;
     }
     if (text === undefined) {
+      read.push({ uri: candidate.uri, contentHash: null });
+      unreadable++;
       omit('unavailable');
       continue;
     }
-    if (deps.hash(text) !== candidate.contentHash) {
-      omit('changed');
-      continue;
+    const contentHash = deps.hash(text);
+    read.push({ uri: candidate.uri, contentHash });
+    if (contentHash !== candidate.contentHash) {
+      changed++;
     }
     const summary = await deps.summarise(text);
     if (signal.aborted) {
@@ -86,7 +95,7 @@ export async function buildDependencyContext(
     chars += size;
     summaries.push({
       uri: candidate.uri,
-      contentHash: candidate.contentHash,
+      contentHash,
       path: relativePath(candidate.uri, candidate.workspaceId),
       lines: rendered.lines,
       droppedMembers: rendered.droppedMembers,
@@ -95,11 +104,8 @@ export async function buildDependencyContext(
 
   const omissions = describeOmissions(omitted);
   deps.log(
-    `context ${fileUri}: built ${summaries.length} summaries, ${chars} chars${omissions === '' ? '' : `, omitted ${omissions}`}`,
+    `context ${fileUri}: built ${summaries.length} summaries, ${chars} chars${omissions === '' ? '' : `, omitted ${omissions}`}${changed > 0 ? `, changed=${changed}` : ''}`,
   );
-  if (summaries.length === 0) {
-    return undefined;
-  }
   return {
     summaries,
     omitted,
@@ -108,7 +114,19 @@ export async function buildDependencyContext(
       selection.indexIncomplete ||
       summaries.some((s) => s.droppedMembers > 0),
     chars,
+    changed,
+    unreadable,
+    read,
   };
+}
+
+/** The context as the prompt carries it: none at all when nothing was summarised (FR-018). */
+export function promptContext(
+  context: DependencyContext | undefined,
+): DependencyContext | undefined {
+  return context !== undefined && context.summaries.length > 0
+    ? context
+    : undefined;
 }
 
 /** What a result records about the context it carried (`DetectorOutput.context`). */
@@ -120,5 +138,8 @@ export function identityOf(context: DependencyContext): ContextIdentity {
       contentHash: s.contentHash,
     })),
     omitted: context.omitted,
+    read: context.read,
+    changed: context.changed,
+    unreadable: context.unreadable,
   };
 }

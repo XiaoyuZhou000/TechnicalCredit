@@ -62,6 +62,7 @@ function selection(uri: string): ContextSelection {
     omitted: {},
     indexIncomplete: false,
     scope: 'oneHopImports',
+    fingerprint: sha256Hex(`selection ${uri}`),
   };
 }
 
@@ -145,7 +146,9 @@ function setup(
 }
 
 describe('the one-hop cache rule (US4)', () => {
-  it('neither reads nor writes the cache for an analysis with context, and delivers it marked', async () => {
+  // Card 21 replaced MFTC-20's interim rule: an analysis with context is now looked up and
+  // stored under its fingerprint, rather than bypassing the cache.
+  it('looks up and stores an analysis with context under its fingerprint, and delivers it marked (card 21)', async () => {
     const S = selection(B_URI);
     const { scheduler, detector, store, lines, events, deliveries } = setup(
       (uri) => (uri === A_URI ? S : undefined),
@@ -156,16 +159,18 @@ describe('the one-hop cache rule (US4)', () => {
     detector.calls[0]?.resolve(OK);
     await settle();
 
-    expect(store.gets).toBe(0);
-    expect(store.updates).toBe(0);
+    expect(store.gets).toBeGreaterThan(0);
+    expect(store.updates).toBeGreaterThan(0);
+    expect(lines.some((l) => l.includes('cache bypass'))).toBe(false);
+    expect(lines.some((l) => l.includes('not stored'))).toBe(false);
     expect(
-      lines.some((l) => l.includes('cache bypass (one-hop context) ')),
+      lines.some(
+        (l) =>
+          l.includes(`cache miss (absent) v1 sha`) &&
+          l.includes(` deps=1 fp ${S.fingerprint.slice(0, 8)} `),
+      ),
     ).toBe(true);
-    expect(lines.some((l) => l.includes('not stored (one-hop context) '))).toBe(
-      true,
-    );
-    expect(lines.some((l) => l.includes('cache miss'))).toBe(false);
-    expect(events[0]).toMatchObject({ stored: false, eligible: true });
+    expect(events[0]).toMatchObject({ stored: true, eligible: true });
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0]?.withContext).toBe(true);
   });

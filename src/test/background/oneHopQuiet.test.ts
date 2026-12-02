@@ -38,6 +38,8 @@ const CORE_FILES = [
   'src/context/dependencyContext/build.ts',
   'src/context/dependencyContext/render.ts',
   'src/context/dependencyContext/manual.ts',
+  'src/context/dependencyContext/fingerprint.ts',
+  'src/context/dependencyContext/version.ts',
   'src/context/javaParser/summary.ts',
 ];
 
@@ -51,7 +53,11 @@ function importGraph(entry: string): { files: string[]; packages: string[] } {
       continue;
     }
     files.add(file);
-    const text = fs.readFileSync(path.join(ROOT_DIR, file), 'utf8');
+    // A type-only import is erased at build time, so it loads nothing at run time
+    // (constitution I counts a module as core if Jest's node environment can load it).
+    const text = fs
+      .readFileSync(path.join(ROOT_DIR, file), 'utf8')
+      .replace(/import\s+type\s[^;]*;/g, '');
     for (const [, specifier] of text.matchAll(/(?:from|import)\s+'([^']+)'/g)) {
       if (specifier === undefined) {
         continue;
@@ -142,7 +148,7 @@ describe('one-hop context is quiet (polish)', () => {
     let scope: AnalysisScope = 'oneHopImports';
     const e2e = startE2E({
       script: { abstraction: answer(candidate('abstraction')) },
-      context: { index: ws.source, readText: ws.readText, scope: () => scope },
+      context: { index: ws.index, readText: ws.readText, scope: () => scope },
     });
     const doc = e2e.open('app/OrderService.java', ws.files.get(SERVICE));
     await e2e.tick(DEFAULT_QUIET_MS);
@@ -153,11 +159,12 @@ describe('one-hop context is quiet (polish)', () => {
     expect(
       heuristic.every((c) => c.user.includes('File: domain/Order.java')),
     ).toBe(true);
+    // Card 21: stored under its fingerprint, no longer bypassing the cache.
+    expect(e2e.logs.some((l) => l.includes('cache bypass'))).toBe(false);
     expect(
-      e2e.logs.some((l) => l.includes('cache bypass (one-hop context)')),
-    ).toBe(true);
-    expect(
-      e2e.logs.some((l) => l.includes('not stored (one-hop context)')),
+      e2e.logs.some((l) =>
+        /cache stored \d+ findings .* deps=2 fp [0-9a-f]{8} /.test(l),
+      ),
     ).toBe(true);
     expect(
       e2e.logs.some((l) =>

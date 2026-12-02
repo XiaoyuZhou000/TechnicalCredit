@@ -13,7 +13,7 @@ import {
   type FingerprintInputs,
 } from '@/background/detector/fingerprint';
 import type { Clock } from '@/background/scheduler/clock';
-import { identityOf } from '@/context/dependencyContext/build';
+import { identityOf, promptContext } from '@/context/dependencyContext/build';
 import type {
   ContextIdentity,
   ContextSelection,
@@ -204,9 +204,9 @@ export class RealDetector implements Detector {
     const callSignal = AbortSignal.any([signal, timer.signal]);
     try {
       // Card 20: built once, inside the file's time limit, and sent with every construct.
-      let dependencies: DependencyContext | undefined;
+      let built: DependencyContext | undefined;
       if (input.dependencies !== undefined && this.buildContext !== undefined) {
-        dependencies = await this.buildContext(
+        built = await this.buildContext(
           input.dependencies,
           callSignal,
           input.fileUri,
@@ -215,6 +215,9 @@ export class RealDetector implements Detector {
           return failureFromAbort(callSignal);
         }
       }
+      // With nothing summarised the prompt is the single-file prompt, but what was read is
+      // still recorded, so an unreadable or changed dependency is never mistaken for a clean run.
+      const dependencies = promptContext(built);
       const findings: DetectorFinding[] = [];
       for (const construct of constructs) {
         if (callSignal.aborted) {
@@ -240,7 +243,7 @@ export class RealDetector implements Detector {
       }
       return this.success(
         findings,
-        dependencies === undefined ? undefined : identityOf(dependencies),
+        built === undefined ? undefined : identityOf(built),
       );
     } finally {
       this.clock.clearTimeout(handle);

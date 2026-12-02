@@ -404,6 +404,8 @@ export function startBackgroundAgent(
     ) {
       reportProfileSettings(log);
       suggestionLens.refresh();
+      // Card 21: work waiting for the index's first scan is decided again if one-hop is now off.
+      background.contextChanged();
     }
     if (event.affectsConfiguration(`${SETTINGS_SECTION}.${DETECTOR_SETTING}`)) {
       const next = readDetectorMode();

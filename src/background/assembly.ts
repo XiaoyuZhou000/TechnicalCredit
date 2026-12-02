@@ -81,7 +81,11 @@ export interface BackgroundDeps {
    * that predates card 20), every analysis takes the single-file path.
    */
   readonly context?: {
-    readonly index: ImportSource;
+    /** Card 19's index; card 21 also needs its first-scan signal (constitution XI). */
+    readonly index: ImportSource & {
+      firstScanEnded(): boolean;
+      onFirstScanEnded(listener: () => void): () => void;
+    };
     /** An open document's latest text, else the disk's; `undefined` when unreadable. */
     readonly readText: (uri: string) => Promise<string | undefined>;
     /** The analysis scope now, read at every selection. */
@@ -105,6 +109,11 @@ export interface BackgroundAssembly {
     pendingChanged(change: PendingChange): void;
     resolved(resolution: PendingResolution): void;
   };
+  /**
+   * Card 21: call when the analysis scope setting changes, so work waiting for the index's
+   * first scan is decided again at once if one-hop scope was switched off.
+   */
+  readonly contextChanged: () => void;
   /** Disposes what the assembly created. The composition root and the end-to-end suite both call it. */
   dispose(): void;
 }
@@ -208,6 +217,25 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
     typeKeys: typeKeysFor,
     ...(context !== undefined && { scope: context.scope }),
   });
+  // Card 21 (constitution XI): under one-hop scope, a cache miss before the index's first scan
+  // ends waits for it, with no timer; the scan's end or a scope change lets it go.
+  const scopeListeners = new Set<() => void>();
+  const indexWait =
+    context === undefined
+      ? undefined
+      : {
+          waiting: () =>
+            context.scope() === 'oneHopImports' &&
+            !context.index.firstScanEnded(),
+          onChange: (listener: () => void) => {
+            const stopScan = context.index.onFirstScanEnded(listener);
+            scopeListeners.add(listener);
+            return () => {
+              stopScan();
+              scopeListeners.delete(listener);
+            };
+          },
+        };
   const scheduler = new Scheduler({
     inner: createLoggingSink(log),
     detector,
@@ -221,16 +249,18 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
     observer: timeline,
     admission: modeAdmission({ detector, controller: live }),
     onDelivery: (delivery) => void suggestions.deliver(delivery),
+    ...(indexWait !== undefined && { indexWait }),
     // Card 20: decided at every cache decision, from the index's metadata only.
     ...(context !== undefined && {
-      selectContext: (snapshot) => {
+      selectContext: (snapshot, purpose) => {
         const { selection, report } = selectDependencies(
           snapshot,
           context.scope(),
           context.index,
           limits,
         );
-        if (report !== undefined) {
+        // A store only asks which identities to protect; that is not a decision to log.
+        if (report !== undefined && purpose === 'decision') {
           log(stamp(describeSelection(snapshot.fileUri, report)));
         }
         return selection;
@@ -251,6 +281,11 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
     scheduler,
     presenter,
     logGate,
+    contextChanged: () => {
+      for (const listener of [...scopeListeners]) {
+        listener();
+      }
+    },
     labeling: {
       // Card 17: while a file has pending previews, their inserted text is not the engineer's
       // code: its analysis waits and its hints hide, and it is analysed once after the last.
