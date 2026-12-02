@@ -157,11 +157,12 @@ describe('one-hop context is quiet (polish)', () => {
     expect(
       heuristic.every((c) => c.user.includes('File: domain/Order.java')),
     ).toBe(true);
+    // Card 21: stored under its fingerprint, no longer bypassing the cache.
+    expect(e2e.logs.some((l) => l.includes('cache bypass'))).toBe(false);
     expect(
-      e2e.logs.some((l) => l.includes('cache bypass (one-hop context)')),
-    ).toBe(true);
-    expect(
-      e2e.logs.some((l) => l.includes('not stored (one-hop context)')),
+      e2e.logs.some((l) =>
+        /cache stored \d+ findings .* deps=2 fp [0-9a-f]{8} /.test(l),
+      ),
     ).toBe(true);
     expect(
       e2e.logs.some((l) =>

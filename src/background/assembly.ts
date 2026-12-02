@@ -223,14 +223,15 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
     onDelivery: (delivery) => void suggestions.deliver(delivery),
     // Card 20: decided at every cache decision, from the index's metadata only.
     ...(context !== undefined && {
-      selectContext: (snapshot) => {
+      selectContext: (snapshot, purpose) => {
         const { selection, report } = selectDependencies(
           snapshot,
           context.scope(),
           context.index,
           limits,
         );
-        if (report !== undefined) {
+        // A store only asks which identities to protect; that is not a decision to log.
+        if (report !== undefined && purpose === 'decision') {
           log(stamp(describeSelection(snapshot.fileUri, report)));
         }
         return selection;
