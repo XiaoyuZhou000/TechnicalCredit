@@ -104,12 +104,16 @@
             "currentFile",
             "oneHopImports"
           ],
+          "enumItemLabels": [
+            "Current file only",
+            "Current file and its direct imports"
+          ],
           "enumDescriptions": [
             "Analyse only the current Java file.",
             "Analyse the current file, with a short, read-only summary of the workspace files it directly imports as context (at most 8 files). Findings stay in the current file."
           ],
           "default": "currentFile",
-          "markdownDescription": "What background analysis looks at. A user setting only: a workspace or folder can't set it. A change applies from the next analysis and starts none by itself. Until a later card, results with one-hop context aren't cached."
+          "markdownDescription": "What background analysis looks at. A user setting only: a workspace or folder can't set it. A change applies from the next analysis and starts none by itself. Results that use imports as context aren't cached yet."
         },
         "technicalcredit.background.mftcApplicability": {
           "type": "string",
@@ -118,12 +122,16 @@
             "backgroundOnly",
             "backgroundAndManual"
           ],
+          "enumItemLabels": [
+            "Background analysis only",
+            "Background and manual analysis"
+          ],
           "enumDescriptions": [
-            "One-hop scope applies to background analysis only; \"Analyse for TC\" is unchanged.",
-            "One-hop scope also applies to \"Analyse for TC\"."
+            "Direct imports are used as context in background analysis only; \"Analyse for TC\" is unchanged.",
+            "Direct imports are also used as context by \"Analyse for TC\"."
           ],
           "default": "backgroundOnly",
-          "markdownDescription": "Whether `#technicalcredit.background.analysisScope#` also applies to the manual \"Analyse for TC\" command. A user setting only: a workspace or folder can't set it."
+          "markdownDescription": "Whether the `#technicalcredit.background.analysisScope#` choice also applies to the manual \"Analyse for TC\" command. A user setting only: a workspace or folder can't set it."
         }
       }
     }

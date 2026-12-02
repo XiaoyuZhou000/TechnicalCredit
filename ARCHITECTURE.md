@@ -894,10 +894,10 @@ export class WorkspaceIndex implements SnapshotSink {
 
 **Settings** (both `"scope": "application"`, so VS Code ignores a workspace or folder value and a repository can't widen what is sent):
 
-| Setting                                        | Values                                            | Effect                                                                                                                                                              |
-| ---------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `technicalcredit.background.analysisScope`     | `currentFile` (default), `oneHopImports`          | Whether background analysis carries one-hop context                                                                                                                 |
-| `technicalcredit.background.mftcApplicability` | `backgroundOnly` (default), `backgroundAndManual` | Whether "Analyse for TC" carries it too. Only `oneHopImports` with `backgroundAndManual` changes the manual input; every other combination leaves it byte-identical |
+| Setting                                        | Values                                                                                                           | Effect                                                                                                                                                              |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `technicalcredit.background.analysisScope`     | `currentFile` (default; shown as "Current file only"), `oneHopImports` ("Current file and its direct imports")   | Whether background analysis carries one-hop context                                                                                                                 |
+| `technicalcredit.background.mftcApplicability` | `backgroundOnly` (default; "Background analysis only"), `backgroundAndManual` ("Background and manual analysis") | Whether "Analyse for TC" carries it too. Only `oneHopImports` with `backgroundAndManual` changes the manual input; every other combination leaves it byte-identical |
 
 Both are read at every selection, so a change applies to the next eligible analysis. Changing one starts nothing, opens no gate and changes no detector version; the hints are redrawn. An unusable value is logged once (`analysis scope setting ignored: …`) and read as the default.
 
@@ -923,6 +923,16 @@ Both are read at every selection, so a change applies to the next eligible analy
 - **End-to-end harness (card 18):** `startE2E` accepts an optional `context`, passed to `assembleBackground`; every card 18 test leaves it out.
 
 **Verification (card 20).** Every acceptance scenario maps to a named offline test. On 2026-12-01 `npm test` ran 67 suites, 1,079 tests and 226 snapshots: card 19's 58 suites and 996 tests unchanged, plus 9 suites and 83 tests. The fingerprint snapshot and card 18's end-to-end suites pass unchanged, and `oneHopQuiet.test.ts` runs a full one-hop analysis through `assembleBackground`. SC-007: building the context for 8 dependencies of about 1.4 KB each through the real parser takes about 7 ms (7.2–7.6 ms over three runs). No live or billed test was run.
+
+**Extension Host check (F5)**, demo evidence only (constitution X), on 2026-12-02 in mock mode with `src/test` as the workspace and `src/test/background/fixtures/onehop/app/OrderService.java` open. The settings show their labels, not the stored values.
+
+1. Default scope: the index logged `index …/OrderService.java: 2 resolved, external=1`. An edit gave `cache miss (content changed)`, a mock run and `cache stored 2 findings`, with no `context` line.
+2. Choosing "Current file and its direct imports" in User settings logged nothing and started no analysis; the next `activate` logged `unchanged`.
+3. The next edit, after the quiet period, logged `context …/OrderService.java: selected=2 omitted external=1`, `cache bypass (one-hop context)`, the run, `not stored (one-hop context)` and `result current`.
+4. Previewing and dismissing the hint (`held for labeling`, then `released from labeling`) returned the file to the content just analysed, which was analysed again with context, not served from the cache: the cost recorded as known issue 39.
+5. Back on "Current file only", the next edit was single-file again: `cache miss (content changed)`, `cache stored 2 findings`, no `context` line.
+
+Not checked in this run: a folder-level value being ignored (VS Code's application scope) and the hint disappearing at the switch (proven offline by `oneHopSuggestions.test.ts` and `oneHopQuiet.test.ts`). The builder's `built …` line appears only in real mode, which wasn't used.
 
 ## Live integration outline
 
