@@ -838,6 +838,9 @@ export class WorkspaceIndex implements SnapshotSink {
       this.retable(next);
     }
     const opened = this.files.get(uri)?.open === true;
+    // A file still opening gains resolutions in whichever update re-resolves first; its own open
+    // is the event that decides it, so only files already resolved count as affected here.
+    const resolvedBefore = new Set(this.resolutions.keys());
     const resolutionsChanged =
       tableChanged || opened || this.resolutions.has(uri)
         ? this.reresolve()
@@ -845,7 +848,7 @@ export class WorkspaceIndex implements SnapshotSink {
     this.reportDependents(uri, observedAt, [
       ...importersBefore,
       ...(contentChanged ? (this.importers.get(uri) ?? []) : []),
-      ...resolutionsChanged,
+      ...resolutionsChanged.filter((other) => resolvedBefore.has(other)),
     ]);
   }
 

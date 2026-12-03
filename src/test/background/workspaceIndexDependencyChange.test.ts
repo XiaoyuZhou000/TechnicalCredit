@@ -150,6 +150,25 @@ describe('not reported', () => {
     expect(changes).toEqual([]);
   });
 
+  it('leaves out a file still opening when an unrelated close re-resolves first (F5)', async () => {
+    const opening = fileUri('n/N.java');
+    const { index, changes } = await workspace({
+      [B]: B_TEXT,
+      [OTHER]: javaFile({ pkg: 'x', imports: ['p.Q'], types: ['Y'] }),
+      [opening]: javaFile({ pkg: 'n', types: ['N'] }),
+    });
+    index.submit(
+      snapshot(OTHER, javaFile({ pkg: 'x', imports: ['p.Q'], types: ['Y'] })),
+    );
+    await index.settled();
+    changes.length = 0;
+    // As switching tabs does: the close's disk work is queued before the new file's snapshot.
+    index.closed(closeNotice(OTHER));
+    index.submit(snapshot(opening, javaFile({ pkg: 'n', types: ['N'] })));
+    await index.settled();
+    expect(changes).toEqual([]);
+  });
+
   it('leaves A out of its own update, even when its resolutions change', async () => {
     const { index, changes } = await workspace();
     index.submit(snapshot(A, javaFile({ pkg: 'a', types: ['A'] })));
