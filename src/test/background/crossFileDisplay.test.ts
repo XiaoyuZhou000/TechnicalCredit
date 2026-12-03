@@ -4,7 +4,10 @@ import {
   SuggestionStore,
   type SuggestionQuery,
 } from '@/background/suggestions/suggestionStore';
-import type { AnalysisScope } from '@/context/dependencyContext/types';
+import type {
+  AnalysisScope,
+  ContextSelection,
+} from '@/context/dependencyContext/types';
 import {
   A_URI,
   B_URI,
@@ -235,5 +238,124 @@ describe('old findings leave A when an import changes (US1)', () => {
     s.store.refresh();
     expect(s.changes()).toBe(before + 1);
     expect(s.store.suggestionsFor(query())).toEqual([]);
+  });
+});
+
+/** The harness's scheduler delivering into a real store, both reading the same selection. */
+function wired(initial: ContextSelection | undefined) {
+  let current: ContextSelection | undefined = initial;
+  let scope: AnalysisScope = 'oneHopImports';
+  const store = new SuggestionStore({
+    scope: () => scope,
+    currentFingerprint: (_uri, contentHash) =>
+      current?.fingerprint ?? contentHash,
+  });
+  const h = harness((uri) => (uri === A_URI ? current : undefined), {
+    onDelivery: (delivery) => void store.deliver(delivery),
+  });
+  const shown = () =>
+    store.suggestionsFor(query({ detectorVersion: h.detector.version }));
+  return {
+    h,
+    store,
+    shown,
+    select: (next: ContextSelection | undefined) => {
+      current = next;
+    },
+    setScope: (next: AnalysisScope) => {
+      scope = next;
+    },
+  };
+}
+
+const B1 = selectionFor(TEXT, [[B_URI, HASH.B1]]);
+const B2 = selectionFor(TEXT, [[B_URI, HASH.B2]]);
+
+describe('a result computed against an older B is never shown (US2)', () => {
+  it('B changes while A’s call runs: delivered, not shown, and A+B2 decided next (US2.1)', async () => {
+    const w = wired(B1);
+    w.h.scheduler.submit(snapshot(TEXT));
+    expect(w.h.detector.calls[0]?.input.dependencies).toBe(B1);
+    w.select(B2);
+    w.h.scheduler.dependenciesChanged({
+      changed: B_URI,
+      observedAt: 0,
+      dependents: [A_URI],
+    });
+    w.h.detector.calls[0]?.resolve(ok());
+    await settle();
+    await settle();
+    expect(w.h.deliveries[0]?.fingerprint).toBe(B1.fingerprint);
+    expect(w.shown()).toEqual([]);
+    expect(w.h.detector.calls).toHaveLength(2);
+    expect(w.h.detector.calls[1]?.input.dependencies).toBe(B2);
+    w.h.detector.calls[1]?.resolve(ok());
+    await settle();
+    await settle();
+    expect(w.shown()).toHaveLength(1);
+  });
+
+  it('a hit for A+B1, then B becomes B2 before the query: nothing is returned (US2.2)', async () => {
+    const first = wired(B1);
+    first.h.scheduler.submit(snapshot(TEXT));
+    first.h.detector.calls[0]?.resolve(ok());
+    await settle();
+    let current: ContextSelection = B1;
+    const store = new SuggestionStore({
+      scope: () => 'oneHopImports',
+      currentFingerprint: () => current.fingerprint,
+    });
+    const second = harness((uri) => (uri === A_URI ? current : undefined), {
+      store: first.h.store,
+      onDelivery: (delivery) => void store.deliver(delivery),
+    });
+    second.scheduler.submit(snapshot(TEXT));
+    await settle();
+    expect(second.deliveries[0]?.source).toBe('cache');
+    const q = query({ detectorVersion: second.detector.version });
+    expect(store.suggestionsFor(q)).toHaveLength(1);
+    current = B2;
+    expect(store.suggestionsFor(q)).toEqual([]);
+    expect(store.forPreview({ ...q, line: 0 })).toBeUndefined();
+    expect(second.detector.calls).toHaveLength(0);
+  });
+
+  it('the obsolete success is still stored under its own key, protecting A’s current keys (US2.3)', async () => {
+    const w = wired(B1);
+    w.h.scheduler.submit(snapshot(TEXT));
+    w.select(B2);
+    const protectsBefore = w.h.protectCalls.length;
+    w.h.detector.calls[0]?.resolve(ok());
+    await settle();
+    expect(
+      w.h.lines.some(
+        (l) =>
+          l.includes('cache stored') &&
+          l.includes(` fp ${B1.fingerprint.slice(0, 8)} `),
+      ),
+    ).toBe(true);
+    expect(w.h.protectCalls.slice(protectsBefore)).toContain(sha256Hex(TEXT));
+    expect(w.shown()).toEqual([]);
+  });
+
+  it('a single-file result shows under one-hop scope while A is unchanged (US2.4)', async () => {
+    const w = wired(undefined);
+    w.h.scheduler.submit(snapshot(TEXT));
+    w.h.detector.calls[0]?.resolve(ok());
+    await settle();
+    expect(w.h.deliveries[0]?.withContext).toBeUndefined();
+    // B's index entry is irrelevant to a result that summarised nothing.
+    w.select(B2);
+    expect(w.shown()).toHaveLength(1);
+  });
+
+  it('a context result is hidden under "Current file only" (US2.5)', async () => {
+    const w = wired(B1);
+    w.h.scheduler.submit(snapshot(TEXT));
+    w.h.detector.calls[0]?.resolve(ok());
+    await settle();
+    expect(w.shown()).toHaveLength(1);
+    w.setScope('currentFile');
+    expect(w.shown()).toEqual([]);
   });
 });
