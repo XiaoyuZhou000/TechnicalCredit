@@ -48,9 +48,23 @@ export interface DetectorOutput {
 /**
  * Why a detector deliberately made no call for a snapshot (card 14): the parse reported syntax
  * errors, or live calls are not permitted. Card 15 adds `too-many-types`: the file has more
- * top-level types than one live analysis may cover.
+ * top-level types than one live analysis may cover. Card 23 adds `inputs-changed`: a one-hop
+ * analysis's inputs moved before its first request, so nothing was sent.
  */
-export type SkipReason = 'syntax-errors' | 'live-disabled' | 'too-many-types';
+export type SkipReason =
+  | 'syntax-errors'
+  | 'live-disabled'
+  | 'too-many-types'
+  | 'inputs-changed';
+
+/**
+ * Card 23 (constitution XIV): handed to a one-hop analysis only. True while the job's inputs still
+ * match its fingerprint. Reads scheduler state only; never schedules, looks up the cache or reads
+ * files.
+ */
+export interface AnalysisGuard {
+  current(): boolean;
+}
 
 export type DetectorFailure =
   | { readonly kind: 'timeout'; readonly gateClosed?: true }
@@ -101,9 +115,14 @@ export interface Detector {
    * Resolves with a result and never rejects. Must not block the editor and must never
    * edit documents. Once `signal` aborts, resolves promptly with `failureFromAbort(signal)`.
    * A version change never alters a call already started: its output keeps the version it
-   * started under.
+   * started under. Card 23: a detector that sends requests asks `guard`, when given, right before
+   * its first one, and skips as `inputs-changed` if it is no longer current.
    */
-  analyse(input: DetectorInput, signal: AbortSignal): Promise<DetectorResult>;
+  analyse(
+    input: DetectorInput,
+    signal: AbortSignal,
+    guard?: AnalysisGuard,
+  ): Promise<DetectorResult>;
   /**
    * Optional: only for a detector whose version can change while it lives. Listeners run
    * synchronously, in subscription order, after `version` already returns the new value, and

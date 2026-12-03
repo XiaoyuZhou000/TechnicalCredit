@@ -171,6 +171,12 @@ export interface DeliveredResult {
    * under one-hop scope. Absent on the single-file path; a cache hit never has one.
    */
   readonly withContext?: true;
+  /**
+   * Card 23: present exactly when `withContext` is `true`. A cache hit carries its decision's
+   * fingerprint; a settled result the key it was stored under, or the decision's fingerprint when
+   * it wasn't stored. The store shows it only while A's current fingerprint is the same.
+   */
+  readonly fingerprint?: string;
   /** Card 21: imported files the analysis couldn't read; such a result is never stored. */
   readonly unreadableDependencies?: number;
 }
@@ -314,6 +320,8 @@ interface ActiveRequest {
   readonly dependencies?: ContextSelection;
   /** Card 21: this run re-decides content whose dependency changed under its first run. */
   readonly dependencyRetry?: true;
+  /** Card 23: started from dependency-triggered work; drives `dependencyStats()` at settle. */
+  readonly dependencyTriggered?: true;
 }
 
 interface PendingSnapshot {
@@ -321,7 +329,10 @@ interface PendingSnapshot {
   readonly liveRetry?: boolean;
   /** Card 21: queued again once because a dependency changed under its run. */
   readonly dependencyRetry?: true;
-  /** Card 22: made pending because a file it imports changed; labels its log line only. */
+  /**
+   * Card 22: made pending because a file it imports changed. Card 23: also set on a fresh-look
+   * report and on the requeue after an `inputs-changed` skip of such work; counted, never timed.
+   */
   readonly dependencyChange?: true;
   readonly snapshot: FileSnapshot;
   readonly contentHash: string;
@@ -526,7 +537,7 @@ export class Scheduler implements SnapshotSink {
     const contentHash = this.hash(snapshot.content);
     const detectorVersion = this.detector.version;
     const key = keyOf(snapshot.workspaceId, snapshot.fileUri);
-    const item: PendingSnapshot = { snapshot, contentHash, detectorVersion };
+    let item: PendingSnapshot = { snapshot, contentHash, detectorVersion };
     let state = this.states.get(key);
     // A closed file's state survives only until its request settles, so a reopen is a first
     // report rather than a repeat.
@@ -542,7 +553,9 @@ export class Scheduler implements SnapshotSink {
         return;
       }
       // Card 22 (clarification Q1): left out by a fan-out bound, so this report, even an
-      // activation or an unchanged save, is decided as a change.
+      // activation or an unchanged save, is decided as a change. Card 23: it is still the
+      // dependency's work, so it is counted as such.
+      item = { ...item, dependencyChange: true };
       this.line(`fresh look ${this.suffix(item)}`);
     }
     if (state === undefined) {
@@ -1456,7 +1469,7 @@ export class Scheduler implements SnapshotSink {
         this.detector.version,
         lookup.entry.output.findings,
         'cache',
-        selection !== undefined,
+        selection?.fingerprint,
       );
       const subject = this.subjectOf(state, item);
       const wait = this.waitSplit(state);
@@ -1611,6 +1624,9 @@ export class Scheduler implements SnapshotSink {
       ...(item.liveRetry === true && { liveRetry: true }),
       ...(dependencies !== undefined && { dependencies }),
       ...(item.dependencyRetry === true && { dependencyRetry: true as const }),
+      ...(item.dependencyChange === true && {
+        dependencyTriggered: true as const,
+      }),
     };
     state.active = active;
     this.runningCount++;
@@ -1701,13 +1717,16 @@ export class Scheduler implements SnapshotSink {
     this.line(`pending kept for one retry (live closed) ${this.suffix(item)}`);
   }
 
-  /** Card 17: hands a result to the suggestion store; its failure never affects scheduling. */
+  /**
+   * Card 17: hands a result to the suggestion store; its failure never affects scheduling. Card
+   * 23: a `fingerprint` marks a result with context and is what the store compares at each read.
+   */
   private deliver(
     item: PendingSnapshot,
     detectorVersion: string,
     findings: readonly DetectorFinding[],
     source: DeliveredResult['source'],
-    withContext = false,
+    fingerprint?: string,
     unreadable = 0,
   ): void {
     if (this.onDelivery === undefined) {
@@ -1723,7 +1742,10 @@ export class Scheduler implements SnapshotSink {
         detectorVersion,
         findings,
         source,
-        ...(withContext && { withContext: true as const }),
+        ...(fingerprint !== undefined && {
+          withContext: true as const,
+          fingerprint,
+        }),
         ...(unreadable > 0 && { unreadableDependencies: unreadable }),
       });
     } catch (error) {
@@ -1927,7 +1949,9 @@ export class Scheduler implements SnapshotSink {
         active.detectorVersion,
         result.output.findings,
         'detector',
-        active.dependencies !== undefined,
+        active.dependencies === undefined
+          ? undefined
+          : (plan.key ?? active.dependencies.fingerprint),
         plan.unreadable,
       );
     }

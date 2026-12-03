@@ -1,6 +1,7 @@
 import { ResultCache, sha256Hex } from '@/background/cache/resultCache';
 import {
   failureFromAbort,
+  type AnalysisGuard,
   type Detector,
   type DetectorInput,
   type DetectorResult,
@@ -82,6 +83,8 @@ export function selectionFor(
 
 export interface Call {
   readonly input: DetectorInput;
+  /** Card 23: the guard the scheduler handed over, if any; the scripted detector never asks it. */
+  readonly guard?: AnalysisGuard;
   resolve(result: DetectorResult): void;
 }
 
@@ -90,9 +93,13 @@ export class ScriptedDetector implements Detector {
   readonly version = '1';
   readonly calls: Call[] = [];
 
-  analyse(input: DetectorInput, signal: AbortSignal): Promise<DetectorResult> {
+  analyse(
+    input: DetectorInput,
+    signal: AbortSignal,
+    guard?: AnalysisGuard,
+  ): Promise<DetectorResult> {
     return new Promise((resolve) => {
-      this.calls.push({ input, resolve });
+      this.calls.push({ input, resolve, ...(guard && { guard }) });
       signal.addEventListener(
         'abort',
         () => resolve(failureFromAbort(signal)),
@@ -207,6 +214,8 @@ export function harness(
     readonly quietMs?: number;
     readonly maxFanOut?: number;
     readonly admission?: SchedulerOptions['admission'];
+    /** Card 23: also hears every delivery, e.g. a real suggestion store. */
+    readonly onDelivery?: (delivery: DeliveredResult) => void;
   } = {},
 ): Harness {
   const detector = new ScriptedDetector();
@@ -227,7 +236,10 @@ export function harness(
     cooldownMs: options.cooldownMs ?? 0,
     maxConcurrent: options.maxConcurrent ?? 0,
     onSettled: (event) => events.push(event),
-    onDelivery: (delivery) => deliveries.push(delivery),
+    onDelivery: (delivery) => {
+      deliveries.push(delivery);
+      options.onDelivery?.(delivery);
+    },
     selectContext: (snapshot, purpose) => {
       if (purpose === 'protect') {
         protectCalls.push(snapshot.contentHash);
