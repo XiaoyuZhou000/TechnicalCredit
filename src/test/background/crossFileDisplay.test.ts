@@ -4,10 +4,15 @@ import {
   SuggestionStore,
   type SuggestionQuery,
 } from '@/background/suggestions/suggestionStore';
+import { DEFAULT_CONTEXT_LIMITS } from '@/context/dependencyContext/limits';
+import { selectDependencies } from '@/context/dependencyContext/select';
 import type {
   AnalysisScope,
   ContextSelection,
 } from '@/context/dependencyContext/types';
+import { fileUri } from '@/test/background/memoryWorkspace';
+import { oneHopWorkspace } from '@/test/context/oneHopWorkspace';
+import { initParser } from '@/test/context/parserSetup';
 import {
   A_URI,
   B_URI,
@@ -357,5 +362,54 @@ describe('a result computed against an older B is never shown (US2)', () => {
     expect(w.shown()).toHaveLength(1);
     w.setScope('currentFile');
     expect(w.shown()).toEqual([]);
+  });
+});
+
+describe('deciding whether a shown result is current is fast (SC-007)', () => {
+  beforeAll(() => {
+    initParser();
+  });
+
+  it('takes under 1 ms (median of 20) for 8 selected dependencies over a real index', async () => {
+    const deps = [...Array(8).keys()];
+    const wide = `package app;\n\n${deps.map((i) => `import dep.D${i};`).join('\n')}\n\npublic class Wide {\n${deps.map((i) => `  D${i} d${i};`).join('\n')}\n}\n`;
+    const files: Record<string, string> = {
+      [fileUri('app/Wide.java')]: wide,
+    };
+    for (const i of deps) {
+      files[fileUri(`dep/D${i}.java`)] =
+        `package dep;\n\npublic class D${i} {\n  int v${i};\n}\n`;
+    }
+    const ws = await oneHopWorkspace(files);
+    await ws.open(fileUri('app/Wide.java'), wide);
+    // What the assembly binds as the store's `currentFingerprint`.
+    const current = (contentHash: string) =>
+      selectDependencies(
+        { fileUri: fileUri('app/Wide.java'), contentHash },
+        'oneHopImports',
+        ws.index,
+        DEFAULT_CONTEXT_LIMITS,
+      ).selection?.fingerprint ?? contentHash;
+    const hash = sha256Hex(wide);
+    expect(
+      selectDependencies(
+        { fileUri: fileUri('app/Wide.java'), contentHash: hash },
+        'oneHopImports',
+        ws.index,
+        DEFAULT_CONTEXT_LIMITS,
+      ).selection?.candidates,
+    ).toHaveLength(8);
+    for (let i = 0; i < 5; i++) {
+      current(hash);
+    }
+    const times: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const start = performance.now();
+      current(hash);
+      times.push(performance.now() - start);
+    }
+    times.sort((a, b) => a - b);
+    const median = ((times[9] ?? 0) + (times[10] ?? 0)) / 2;
+    expect(median).toBeLessThan(1);
   });
 });
