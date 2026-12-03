@@ -54,6 +54,8 @@ export interface OneHopWorkspace {
 
 export async function oneHopWorkspace(
   extra: Record<string, string> = {},
+  /** Card 23: the index's clock, so its reports share a test's fake time; 0 when absent. */
+  options: { readonly now?: () => number } = {},
 ): Promise<OneHopWorkspace> {
   const files: Record<string, string> = {};
   for (const relative of FIXTURE_PATHS) {
@@ -61,7 +63,10 @@ export async function oneHopWorkspace(
   }
   Object.assign(files, extra);
   const disk = memoryDisk(files);
-  const { index, scanAll } = makeIndex(disk);
+  const { index, scanAll } = makeIndex(
+    disk,
+    options.now === undefined ? {} : { now: options.now },
+  );
   await scanAll();
   index.submit(snapshot(SERVICE, files[SERVICE] ?? ''));
   await index.settled();

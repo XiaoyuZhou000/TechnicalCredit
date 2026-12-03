@@ -123,6 +123,27 @@ function versionChangeLine(
 `;
 }
 
+/** Card 23: the six counts for dependency-triggered work, when the snapshot carries them. */
+function dependencyWorkGroup(snapshot: StatusSnapshot): string {
+  const work = snapshot.dependencyWork;
+  if (work === undefined) {
+    return '';
+  }
+  const rows: readonly (readonly [string, number])[] = [
+    ['Queued', work.queued],
+    ['Capped (fan-out bound)', work.capped],
+    ['Cache hits', work.cacheHits],
+    ['Detector calls', work.calls],
+    ['Held (waiting to start)', work.held],
+    ['Rechecked (inputs changed, no call)', work.rechecked],
+  ];
+  return `<h2>Dependency-triggered work</h2>
+<dl>
+${rows.map(([name, value]) => `<dt>${escapeHtml(name)}</dt>\n<dd>${escapeHtml(String(value))}</dd>`).join('\n')}
+</dl>
+`;
+}
+
 function concurrencyLine(snapshot: StatusSnapshot): string {
   const { running, limit } = snapshot.concurrency;
   const of = limit === 0 ? 'no limit' : `${limit}`;
@@ -255,7 +276,7 @@ th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--vsco
 ${versionChangeLine(snapshot, time)}${liveLine(snapshot, time)}${concurrencyLine(snapshot)}<dl>
 ${counters.map(([name, value]) => `<dt>${escapeHtml(name)}</dt>\n<dd>${value}</dd>`).join('\n')}
 </dl>
-${body}
+${dependencyWorkGroup(snapshot)}${body}
 </body>
 </html>`;
 }

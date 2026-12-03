@@ -46,6 +46,8 @@ interface StoredResult {
   readonly withContext: boolean;
   /** Card 21: imported files its context couldn't read; 0 when it read them all. */
   readonly unreadableDependencies: number;
+  /** Card 23: the analysis fingerprint of a result with context; absent on the single-file path. */
+  readonly fingerprint?: string;
 }
 
 const noKeys: TypeKeys = () => Promise.resolve(new Map());
@@ -69,6 +71,10 @@ function handledKey(
 export class SuggestionStore {
   private readonly typeKeys: TypeKeys;
   private readonly scope: () => AnalysisScope;
+  private readonly currentFingerprint?: (
+    fileUri: string,
+    contentHash: string,
+  ) => string;
   private readonly results = new Map<string, StoredResult>();
   /** The newest delivery per file, so a slower older one can't overwrite it. */
   private readonly latest = new Map<string, number>();
@@ -85,10 +91,19 @@ export class SuggestionStore {
       readonly typeKeys?: TypeKeys;
       /** Card 20: the analysis scope now; read on every query, never cached. */
       readonly scope?: () => AnalysisScope;
+      /**
+       * Card 23: A's analysis fingerprint now, from index metadata only; read on every query.
+       * Absent, results with context are checked exactly as before.
+       */
+      readonly currentFingerprint?: (
+        fileUri: string,
+        contentHash: string,
+      ) => string;
     } = {},
   ) {
     this.typeKeys = options.typeKeys ?? noKeys;
     this.scope = options.scope ?? (() => 'currentFile');
+    this.currentFingerprint = options.currentFingerprint;
   }
 
   async deliver(delivery: DeliveredResult): Promise<void> {
@@ -114,8 +129,32 @@ export class SuggestionStore {
       typeKeys: keys,
       withContext: delivery.withContext === true,
       unreadableDependencies: delivery.unreadableDependencies ?? 0,
+      ...(delivery.fingerprint !== undefined && {
+        fingerprint: delivery.fingerprint,
+      }),
     });
     this.notify();
+  }
+
+  /**
+   * Card 23: the index reports that an update may affect these files. Reads already decide what
+   * is current, so this only tells listeners, and only when a named file holds a result with
+   * context; nothing is deleted.
+   */
+  dependenciesChanged(uris: readonly string[]): void {
+    if (
+      !this.disposed &&
+      uris.some((uri) => this.results.get(uri)?.withContext === true)
+    ) {
+      this.notify();
+    }
+  }
+
+  /** Card 23: something every read depends on changed, such as the analysis scope. */
+  refresh(): void {
+    if (!this.disposed) {
+      this.notify();
+    }
   }
 
   suggestionsFor(query: SuggestionQuery): readonly Suggestion[] {
@@ -225,6 +264,17 @@ export class SuggestionStore {
       stored.detectorVersion !== query.detectorVersion ||
       // Card 20 (FR-025): a result computed with context isn't shown outside one-hop scope.
       (stored.withContext && this.scope() !== 'oneHopImports')
+    ) {
+      return undefined;
+    }
+    // Card 23 (constitution XIV): a result with context is current only while every dependency
+    // it summarised is unchanged. Hidden, not deleted, so it shows again if B comes back.
+    if (
+      stored.withContext &&
+      this.currentFingerprint !== undefined &&
+      (stored.fingerprint === undefined ||
+        stored.fingerprint !==
+          this.currentFingerprint(query.fileUri, query.contentHash))
     ) {
       return undefined;
     }

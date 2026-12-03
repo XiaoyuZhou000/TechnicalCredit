@@ -17,6 +17,15 @@ import { BackgroundStatus } from '@/background/status/backgroundStatus';
 import { StatusFeed } from '@/background/status/statusFeed';
 import { renderStatusHtml } from '@/background/status/statusView';
 import { createFakeTimers } from '@/test/background/fakeTimers';
+import {
+  A_URI as DEP_A,
+  B_URI as DEP_URI,
+  HASH as DEP,
+  harness as fingerprintHarness,
+  ok as depOk,
+  selectionFor,
+  snapshot as depSnapshot,
+} from '@/test/background/fingerprintScheduler';
 import { createMemoryCacheStore } from '@/test/background/memoryCacheStore';
 
 /** Offline tests for card 09's read-only status surfaces: no `vscode`, no live client. */
@@ -1139,5 +1148,101 @@ describe('live analysis on the status page (card 15)', () => {
     const html = render(status);
     expect(html).toContain('waiting for live analysis');
     expect(status.snapshot().session.analyses).toBe(0);
+  });
+});
+
+describe('dependency-triggered work on the status page (card 23 US4)', () => {
+  const TEXT = 'class A { B b; }';
+  const B1 = selectionFor(TEXT, [[DEP_URI, DEP.B1]]);
+  const B2 = selectionFor(TEXT, [[DEP_URI, DEP.B2]]);
+
+  function setup(oneHop?: () => boolean) {
+    let current = B1;
+    const run = fingerprintHarness((uri) =>
+      uri === DEP_A ? current : undefined,
+    );
+    const status = new BackgroundStatus({
+      scheduler: run.scheduler,
+      cache: new ResultCache({ store: createMemoryCacheStore(), now: () => 0 }),
+      clock: run.clock,
+      detector: run.detector,
+      label: () => 'Sprint 1 mock detector',
+      tracker: STILL_TRACKER,
+      limit: 2,
+      ...(oneHop !== undefined && { oneHop }),
+    });
+    const trigger = async () => {
+      run.scheduler.submit(depSnapshot(TEXT));
+      run.detector.calls.at(-1)?.resolve(depOk());
+      await settle();
+      current = B2;
+      run.scheduler.dependenciesChanged({
+        changed: DEP_URI,
+        observedAt: 0,
+        dependents: [DEP_A],
+      });
+    };
+    const html = () =>
+      renderStatusHtml(status.snapshot(), {
+        nonce: 'N',
+        formatTime: () => 'T',
+      });
+    return { run, status, trigger, html };
+  }
+
+  it('shows the six counts under one-hop scope, zeros included', () => {
+    const { status, html } = setup(() => true);
+    expect(status.snapshot().dependencyWork).toEqual({
+      queued: 0,
+      capped: 0,
+      cacheHits: 0,
+      calls: 0,
+      held: 0,
+      rechecked: 0,
+    });
+    expect(Object.isFrozen(status.snapshot().dependencyWork)).toBe(true);
+    const page = html();
+    expect(page).toContain('<h2>Dependency-triggered work</h2>');
+    for (const name of [
+      'Queued',
+      'Capped (fan-out bound)',
+      'Cache hits',
+      'Detector calls',
+      'Held (waiting to start)',
+      'Rechecked (inputs changed, no call)',
+    ]) {
+      expect(page).toContain(`<dt>${name}</dt>`);
+    }
+  });
+
+  it('shows them under current-file scope once any is above 0', async () => {
+    const { trigger, status, html } = setup(() => false);
+    expect(status.snapshot().dependencyWork).toBeUndefined();
+    await trigger();
+    expect(status.snapshot().dependencyWork).toMatchObject({ queued: 1 });
+    expect(html()).toContain('<dt>Queued</dt>\n<dd>1</dd>');
+  });
+
+  it('leaves the page as it was otherwise', () => {
+    const plain = setup();
+    const page = plain.html();
+    expect(plain.status.snapshot().dependencyWork).toBeUndefined();
+    expect(page).not.toContain('Dependency-triggered work');
+    const offScope = setup(() => false).html();
+    expect(offScope).toBe(page);
+  });
+
+  it('renders numbers only', async () => {
+    const { trigger, html } = setup(() => true);
+    await trigger();
+    const group =
+      html()
+        .split('<h2>Dependency-triggered work</h2>')[1]
+        ?.split('</dl>')[0] ?? '';
+    const values = [...group.matchAll(/<dd>([^<]*)<\/dd>/g)].map((m) => m[1]);
+    expect(values).toHaveLength(6);
+    for (const value of values) {
+      expect(value).toMatch(/^\d+$/);
+    }
   });
 });

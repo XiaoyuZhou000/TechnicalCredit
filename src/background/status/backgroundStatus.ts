@@ -6,7 +6,11 @@ import type {
 } from '@/background/detector/versionTracker';
 import type { LiveStatus } from '@/background/live/liveController';
 import type { Clock } from '@/background/scheduler/clock';
-import type { FileStatus, Scheduler } from '@/background/scheduler/scheduler';
+import type {
+  DependencyStats,
+  FileStatus,
+  Scheduler,
+} from '@/background/scheduler/scheduler';
 
 /** This session's work; a restart starts every count again at 0 (card 09 US2). */
 export interface SessionCounts {
@@ -34,6 +38,11 @@ export interface StatusSnapshot {
   readonly files: readonly FileStatus[];
   /** Card 15: the live-call gate, key state and usage; only while the real detector is in use. */
   readonly live?: LiveStatus;
+  /**
+   * Card 23: what happened to dependency-triggered work. Present under one-hop scope, or once any
+   * count is above 0 (after a switch back to current-file scope, say).
+   */
+  readonly dependencyWork?: DependencyStats;
   /**
    * The earliest future time this snapshot would change with no scheduler event: a waiting
    * file's eligible time, or a kept record's expiry. A page refreshes then instead of polling.
@@ -69,6 +78,8 @@ export interface BackgroundStatusOptions {
     readonly status: () => LiveStatus | undefined;
     readonly onChange: (listener: () => void) => () => void;
   };
+  /** Card 23: whether one-hop scope is selected now; absent means it never is. */
+  readonly oneHop?: () => boolean;
 }
 
 /** Composes the scheduler and cache into snapshots for card 09's status page. Vscode-free. */
@@ -84,6 +95,10 @@ export class BackgroundStatus implements StatusSource {
     const stats = scheduler.stats();
     const cached = cache.stats();
     const live = this.options.live?.status();
+    const dependencyWork = scheduler.dependencyStats();
+    const showDependencyWork =
+      this.options.oneHop?.() === true ||
+      Object.values(dependencyWork).some((n) => n > 0);
     const nextChangeAt = files
       .flatMap((file) => [file.eligibleAt, file.keptUntil])
       .concat([live?.gate.pausedUntil, live?.gate.resetsAt])
@@ -112,6 +127,7 @@ export class BackgroundStatus implements StatusSource {
       concurrency: Object.freeze({ running: scheduler.running(), limit }),
       files,
       ...(live !== undefined && { live }),
+      ...(showDependencyWork && { dependencyWork }),
       ...(nextChangeAt !== undefined && { nextChangeAt }),
     });
   }

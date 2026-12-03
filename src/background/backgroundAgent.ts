@@ -431,6 +431,7 @@ export function startBackgroundAgent(
       label: () => detector.label,
       tracker,
       limit: DEFAULT_MAX_CONCURRENT,
+      oneHop: () => readAnalysisScope() === 'oneHopImports',
       live: {
         status: () => (detector.mode === 'real' ? live.status() : undefined),
         onChange: (listener) => {

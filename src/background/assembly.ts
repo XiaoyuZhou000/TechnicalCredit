@@ -220,9 +220,20 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
     log: (line) => log(stamp(line)),
   });
   // Card 17: the one boundary through which fresh results and cache hits reach the labeling UI.
+  // Card 23 (constitution XIV): a result with context shows only while A's fingerprint, worked out
+  // from index metadata exactly as the scheduler's selection is, is the one it was computed for.
   const suggestions = new SuggestionStore({
     typeKeys: typeKeysFor,
-    ...(context !== undefined && { scope: context.scope }),
+    ...(context !== undefined && {
+      scope: context.scope,
+      currentFingerprint: (fileUri: string, contentHash: string) =>
+        selectDependencies(
+          { fileUri, contentHash },
+          context.scope(),
+          context.index,
+          limits,
+        ).selection?.fingerprint ?? contentHash,
+    }),
   });
   // Card 21 (constitution XI): under one-hop scope, a cache miss before the index's first scan
   // ends waits for it, with no timer; the scan's end or a scope change lets it go.
@@ -275,8 +286,10 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
     }),
   });
   // Card 22 (constitution XIII): the index reports and the scheduler decides, under one-hop
-  // scope only; a change under current-file scope schedules nothing.
+  // scope only; a change under current-file scope schedules nothing. Card 23: under either scope
+  // the hints of every file named, capped or waiting ones included, are checked again at once.
   const stopDependencyChanges = context?.index.onDependencyChange((change) => {
+    suggestions.dependenciesChanged(change.dependents);
     if (context.scope() === 'oneHopImports') {
       scheduler.dependenciesChanged(change);
     }
@@ -299,6 +312,8 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
       for (const listener of [...scopeListeners]) {
         listener();
       }
+      // Card 23: what a hint is current against changed with the scope.
+      suggestions.refresh();
     },
     labeling: {
       // Card 17: while a file has pending previews, their inserted text is not the engineer's

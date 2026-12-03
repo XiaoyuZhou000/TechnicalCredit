@@ -171,6 +171,12 @@ export interface DeliveredResult {
    * under one-hop scope. Absent on the single-file path; a cache hit never has one.
    */
   readonly withContext?: true;
+  /**
+   * Card 23: present exactly when `withContext` is `true`. A cache hit carries its decision's
+   * fingerprint; a settled result the key it was stored under, or the decision's fingerprint when
+   * it wasn't stored. The store shows it only while A's current fingerprint is the same.
+   */
+  readonly fingerprint?: string;
   /** Card 21: imported files the analysis couldn't read; such a result is never stored. */
   readonly unreadableDependencies?: number;
 }
@@ -265,6 +271,28 @@ export interface SchedulerStats {
 }
 
 /**
+ * Card 23 (clarification Q3): what happened to dependency-triggered work, counted from 0 for the
+ * scheduler's life. Work counts as dependency-triggered when card 22 made it pending, a fresh look
+ * turned a report into it, or it was requeued after an `inputs-changed` skip of such work. Each
+ * queued item ends in at most one of `cacheHits`, `calls` or `rechecked`, or in a skip for another
+ * reason, counted only in `SchedulerStats.skipped`; an edit to A that replaces it ends it uncounted.
+ */
+export interface DependencyStats {
+  /** Made pending by a dependency change, a fresh look, or a requeue after `rechecked`. */
+  readonly queued: number;
+  /** Files left out by card 22's fan-out bound, marked for a fresh look. */
+  readonly capped: number;
+  /** Decisions for such work the cache answered, with no detector call. */
+  readonly cacheHits: number;
+  /** Detector runs for such work that settled with something other than a skip. */
+  readonly calls: number;
+  /** Times such work waited in the slot queue: for a slot, for admission or for the index. */
+  readonly held: number;
+  /** Runs for such work that sent nothing because their inputs moved first. */
+  readonly rechecked: number;
+}
+
+/**
  * A file's latest detector result or cache answer, as card 09's status page shows it. Whether
  * it is current is decided when read, never stored, so a result can't go stale unnoticed.
  */
@@ -314,6 +342,8 @@ interface ActiveRequest {
   readonly dependencies?: ContextSelection;
   /** Card 21: this run re-decides content whose dependency changed under its first run. */
   readonly dependencyRetry?: true;
+  /** Card 23: started from dependency-triggered work; drives `dependencyStats()` at settle. */
+  readonly dependencyTriggered?: true;
 }
 
 interface PendingSnapshot {
@@ -321,7 +351,10 @@ interface PendingSnapshot {
   readonly liveRetry?: boolean;
   /** Card 21: queued again once because a dependency changed under its run. */
   readonly dependencyRetry?: true;
-  /** Card 22: made pending because a file it imports changed; labels its log line only. */
+  /**
+   * Card 22: made pending because a file it imports changed. Card 23: also set on a fresh-look
+   * report and on the requeue after an `inputs-changed` skip of such work; counted, never timed.
+   */
   readonly dependencyChange?: true;
   readonly snapshot: FileSnapshot;
   readonly contentHash: string;
@@ -474,6 +507,14 @@ export class Scheduler implements SnapshotSink {
     slotWaits: 0,
     liveWaits: 0,
   };
+  private readonly dependencyCounts: Record<keyof DependencyStats, number> = {
+    queued: 0,
+    capped: 0,
+    cacheHits: 0,
+    calls: 0,
+    held: 0,
+    rechecked: 0,
+  };
   private runningCount = 0;
   /** Files whose due work waits for a free slot, oldest first (card 11). */
   private slotQueue: FileState[] = [];
@@ -526,7 +567,7 @@ export class Scheduler implements SnapshotSink {
     const contentHash = this.hash(snapshot.content);
     const detectorVersion = this.detector.version;
     const key = keyOf(snapshot.workspaceId, snapshot.fileUri);
-    const item: PendingSnapshot = { snapshot, contentHash, detectorVersion };
+    let item: PendingSnapshot = { snapshot, contentHash, detectorVersion };
     let state = this.states.get(key);
     // A closed file's state survives only until its request settles, so a reopen is a first
     // report rather than a repeat.
@@ -542,7 +583,10 @@ export class Scheduler implements SnapshotSink {
         return;
       }
       // Card 22 (clarification Q1): left out by a fan-out bound, so this report, even an
-      // activation or an unchanged save, is decided as a change.
+      // activation or an unchanged save, is decided as a change. Card 23: it is still the
+      // dependency's work, so it is counted as such.
+      item = { ...item, dependencyChange: true };
+      this.dependencyCounts.queued++;
       this.line(`fresh look ${this.suffix(item)}`);
     }
     if (state === undefined) {
@@ -693,6 +737,7 @@ export class Scheduler implements SnapshotSink {
     }
     for (const state of capped) {
       state.freshLook = true;
+      this.dependencyCounts.capped++;
       this.line(`fan-out capped ${this.latestSuffix(state)}`);
     }
     this.changed();
@@ -754,6 +799,7 @@ export class Scheduler implements SnapshotSink {
     const subject = this.subjectOf(state, item);
     this.observe((o) => o.changed?.(subject));
     this.counts.pendingHeld++;
+    this.dependencyCounts.queued++;
     this.line(`pending (dependency changed) ${this.suffix(item)}`);
     state.pending = item;
     if (state.active === undefined) {
@@ -945,6 +991,11 @@ export class Scheduler implements SnapshotSink {
 
   stats(): SchedulerStats {
     return Object.freeze({ ...this.counts });
+  }
+
+  /** Card 23: read-only counts for dependency-triggered work; see `DependencyStats`. */
+  dependencyStats(): DependencyStats {
+    return Object.freeze({ ...this.dependencyCounts });
   }
 
   /** Detector calls started and not yet settled, across all files (card 11). */
@@ -1438,6 +1489,9 @@ export class Scheduler implements SnapshotSink {
       { recheck },
     );
     if (lookup.hit) {
+      if (item.dependencyChange === true) {
+        this.dependencyCounts.cacheHits++;
+      }
       const findings = lookup.entry.output.findings.length;
       state.lastOutcome = {
         source: 'cache',
@@ -1456,7 +1510,7 @@ export class Scheduler implements SnapshotSink {
         this.detector.version,
         lookup.entry.output.findings,
         'cache',
-        selection !== undefined,
+        selection?.fingerprint,
       );
       const subject = this.subjectOf(state, item);
       const wait = this.waitSplit(state);
@@ -1544,6 +1598,9 @@ export class Scheduler implements SnapshotSink {
       return;
     }
     state.slotWait = { followUp: false, ...missed };
+    if (item.dependencyChange === true) {
+      this.dependencyCounts.held++;
+    }
     const subject = this.subjectOf(state, item);
     this.observe((o) => o.slotWait?.(subject));
     this.slotQueue.push(state);
@@ -1611,6 +1668,9 @@ export class Scheduler implements SnapshotSink {
       ...(item.liveRetry === true && { liveRetry: true }),
       ...(dependencies !== undefined && { dependencies }),
       ...(item.dependencyRetry === true && { dependencyRetry: true as const }),
+      ...(item.dependencyChange === true && {
+        dependencyTriggered: true as const,
+      }),
     };
     state.active = active;
     this.runningCount++;
@@ -1635,6 +1695,10 @@ export class Scheduler implements SnapshotSink {
           ...(dependencies !== undefined && { dependencies }),
         },
         active.controller.signal,
+        // Card 23 (constitution XIV): only a one-hop job is guarded; single-file runs are as before.
+        dependencies === undefined
+          ? undefined
+          : { current: () => this.inputsCurrent(state, active) },
       );
     } catch (error) {
       call = Promise.reject(error);
@@ -1701,13 +1765,16 @@ export class Scheduler implements SnapshotSink {
     this.line(`pending kept for one retry (live closed) ${this.suffix(item)}`);
   }
 
-  /** Card 17: hands a result to the suggestion store; its failure never affects scheduling. */
+  /**
+   * Card 17: hands a result to the suggestion store; its failure never affects scheduling. Card
+   * 23: a `fingerprint` marks a result with context and is what the store compares at each read.
+   */
   private deliver(
     item: PendingSnapshot,
     detectorVersion: string,
     findings: readonly DetectorFinding[],
     source: DeliveredResult['source'],
-    withContext = false,
+    fingerprint?: string,
     unreadable = 0,
   ): void {
     if (this.onDelivery === undefined) {
@@ -1723,7 +1790,10 @@ export class Scheduler implements SnapshotSink {
         detectorVersion,
         findings,
         source,
-        ...(withContext && { withContext: true as const }),
+        ...(fingerprint !== undefined && {
+          withContext: true as const,
+          fingerprint,
+        }),
         ...(unreadable > 0 && { unreadableDependencies: unreadable }),
       });
     } catch (error) {
@@ -1803,6 +1873,60 @@ export class Scheduler implements SnapshotSink {
     );
   }
 
+  /**
+   * Card 23: the guard's answer. The request is still the open file's active one, for its latest
+   * content and the detector version now, and the selection for that content has the run's
+   * fingerprint. Reads state only.
+   */
+  private inputsCurrent(state: FileState, active: ActiveRequest): boolean {
+    return (
+      this.isCurrent(state, active) &&
+      state.open &&
+      state.latestHash === active.contentHash &&
+      this.detector.version === active.detectorVersion &&
+      !this.dependenciesMoved(state, active)
+    );
+  }
+
+  /**
+   * Card 23: a one-hop run skipped because its inputs moved before its first request. If the
+   * selection moved and nothing else is pending (the change was capped, say), the latest content
+   * is decided again. If only the text read differs, the index hasn't caught up yet: its report
+   * will schedule the file (card 22), so requeueing now would only read the same old selection
+   * again.
+   */
+  private requeueInputsChanged(state: FileState, active: ActiveRequest): void {
+    const snapshot = state.latestSnapshot;
+    if (
+      !state.open ||
+      state.pending !== undefined ||
+      snapshot === undefined ||
+      state.latestDetectorVersion !== this.detector.version
+    ) {
+      return;
+    }
+    const item: PendingSnapshot = {
+      snapshot,
+      contentHash: state.latestHash,
+      detectorVersion: state.latestDetectorVersion,
+      ...(active.dependencyTriggered === true && {
+        dependencyChange: true as const,
+      }),
+    };
+    if (
+      state.latestHash === active.contentHash &&
+      !this.dependenciesMoved(state, active)
+    ) {
+      this.line(`inputs changed; left for the index ${this.suffix(item)}`);
+      return;
+    }
+    state.pending = item;
+    if (item.dependencyChange === true) {
+      this.dependencyCounts.queued++;
+    }
+    this.line(`pending (inputs changed) ${this.suffix(item)}`);
+  }
+
   private async settle(
     state: FileState,
     active: ActiveRequest,
@@ -1810,8 +1934,17 @@ export class Scheduler implements SnapshotSink {
   ): Promise<void> {
     const result = await call;
     // Before the current check: a skip made no call whether or not its result is still wanted.
-    if (skipReasonOf(result) !== undefined) {
+    const skippedFor = skipReasonOf(result);
+    if (skippedFor !== undefined) {
       this.counts.skipped++;
+    }
+    // Card 23: likewise, a call for dependency-triggered work happened whether or not it's wanted.
+    if (active.dependencyTriggered === true) {
+      if (skippedFor === undefined) {
+        this.dependencyCounts.calls++;
+      } else if (skippedFor === 'inputs-changed') {
+        this.dependencyCounts.rechecked++;
+      }
     }
     if (!this.isCurrent(state, active)) {
       return;
@@ -1894,7 +2027,7 @@ export class Scheduler implements SnapshotSink {
     state.active = undefined;
     this.runningCount--;
     const at = this.clock.now();
-    const skipped = skipReasonOf(result);
+    const skipped = skippedFor;
     // A skip made no call, so it starts no cooldown and leaves an earlier one as it was.
     if (skipped === undefined) {
       state.lastSettledAt = at;
@@ -1927,7 +2060,9 @@ export class Scheduler implements SnapshotSink {
         active.detectorVersion,
         result.output.findings,
         'detector',
-        active.dependencies !== undefined,
+        active.dependencies === undefined
+          ? undefined
+          : (plan.key ?? active.dependencies.fingerprint),
         plan.unreadable,
       );
     }
@@ -1935,6 +2070,9 @@ export class Scheduler implements SnapshotSink {
     this.observe((o) => o.settled?.(subject, active.n, result));
 
     this.keepIfLiveClosed(state, active, result);
+    if (skipped === 'inputs-changed') {
+      this.requeueInputsChanged(state, active);
+    }
     // Card 21: content whose dependency changed under its run is decided once more, through the
     // cache after the cooldown, like any follow-up. A newer edit takes its place instead.
     if (

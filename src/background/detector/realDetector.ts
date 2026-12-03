@@ -2,6 +2,7 @@ import { fileURLToPath } from 'url';
 
 import {
   failureFromAbort,
+  type AnalysisGuard,
   type Detector,
   type DetectorFinding,
   type DetectorInput,
@@ -132,9 +133,10 @@ export class RealDetector implements Detector {
   async analyse(
     input: DetectorInput,
     signal: AbortSignal,
+    guard?: AnalysisGuard,
   ): Promise<DetectorResult> {
     try {
-      return await this.run(input, signal);
+      return await this.run(input, signal, guard);
     } catch (error) {
       return {
         ok: false,
@@ -149,6 +151,7 @@ export class RealDetector implements Detector {
   private async run(
     input: DetectorInput,
     signal: AbortSignal,
+    guard: AnalysisGuard | undefined,
   ): Promise<DetectorResult> {
     if (signal.aborted) {
       return failureFromAbort(signal);
@@ -214,6 +217,19 @@ export class RealDetector implements Detector {
         if (callSignal.aborted) {
           return failureFromAbort(callSignal);
         }
+      }
+      // Card 23 (constitution XIV): the last moment before the first paid request. If a summary
+      // isn't of the text selected, or A, the selection or the version moved meanwhile, the
+      // inputs are already out of date, so nothing is sent.
+      if (
+        guard !== undefined &&
+        input.dependencies !== undefined &&
+        ((built?.changed ?? 0) > 0 || !guard.current())
+      ) {
+        return {
+          ok: false,
+          failure: { kind: 'skipped', reason: 'inputs-changed' },
+        };
       }
       // With nothing summarised the prompt is the single-file prompt, but what was read is
       // still recorded, so an unreadable or changed dependency is never mistaken for a clean run.

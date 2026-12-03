@@ -1,5 +1,6 @@
 import {
   failureFromAbort,
+  type AnalysisGuard,
   type Detector,
   type DetectorInput,
   type DetectorResult,
@@ -135,14 +136,16 @@ export class BackgroundDetector implements Detector {
   async analyse(
     input: DetectorInput,
     signal: AbortSignal,
+    guard?: AnalysisGuard,
   ): Promise<DetectorResult> {
     // Captured at entry: a later switch must not relabel this call's output (rule 14).
     const mode = this.currentMode;
     const version = this.version;
+    // Card 23: the mock sends no request, so it has nothing to guard.
     const result =
       mode === 'mock'
         ? await this.mock.analyse(input, signal)
-        : await this.analyseLive(input, signal);
+        : await this.analyseLive(input, signal, guard);
     if (!result.ok) {
       return result;
     }
@@ -174,6 +177,7 @@ export class BackgroundDetector implements Detector {
   private async analyseLive(
     input: DetectorInput,
     signal: AbortSignal,
+    guard: AnalysisGuard | undefined,
   ): Promise<DetectorResult> {
     const skipped: DetectorResult = {
       ok: false,
@@ -195,7 +199,7 @@ export class BackgroundDetector implements Detector {
     let result: DetectorResult;
     try {
       const combined = AbortSignal.any([signal, local.signal]);
-      const work = () => this.real.analyse(input, combined);
+      const work = () => this.real.analyse(input, combined, guard);
       result = await (session ? session.run(work) : work());
     } finally {
       this.liveRuns.delete(local);
