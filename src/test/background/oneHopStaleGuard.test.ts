@@ -262,3 +262,16 @@ describe('hiding never touches the engineer’s text (US6)', () => {
     }
   });
 });
+
+describe('a scope switch reaches the hints at once (US5.4, through the assembly)', () => {
+  it('hides context hints and tells listeners when the scope changes', async () => {
+    let scope: AnalysisScope = 'oneHopImports';
+    const { e2e, doc, changes } = await setup({ scope: () => scope });
+    const heard = changes();
+    scope = 'currentFile';
+    e2e.assembly.contextChanged();
+    expect(changes()).toBe(heard + 1);
+    expect(e2e.visible(doc)).toEqual([]);
+    e2e.shutdown();
+  });
+});
