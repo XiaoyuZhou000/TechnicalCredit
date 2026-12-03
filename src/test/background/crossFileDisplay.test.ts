@@ -1,4 +1,10 @@
 import { sha256Hex } from '@/background/cache/resultCache';
+import type { DeliveredResult } from '@/background/scheduler/scheduler';
+import {
+  SuggestionStore,
+  type SuggestionQuery,
+} from '@/background/suggestions/suggestionStore';
+import type { AnalysisScope } from '@/context/dependencyContext/types';
 import {
   A_URI,
   B_URI,
@@ -79,5 +85,155 @@ describe('delivered fingerprint (FR-007)', () => {
       expect(delivery.withContext).toBeUndefined();
       expect(delivery.fingerprint).toBeUndefined();
     }
+  });
+});
+
+const URI = A_URI;
+const A_HASH = sha256Hex(TEXT);
+const VERSION = 'scripted:1';
+const FP1 = '1f'.repeat(32);
+const FP2 = '2f'.repeat(32);
+
+function contextDelivery(
+  overrides: Partial<DeliveredResult> = {},
+): DeliveredResult {
+  const result = ok();
+  return {
+    workspaceId: 'file:///w',
+    fileUri: URI,
+    contentHash: A_HASH,
+    content: TEXT,
+    detectorId: 'scripted',
+    detectorVersion: VERSION,
+    findings: result.ok ? result.output.findings : [],
+    source: 'detector',
+    withContext: true,
+    fingerprint: FP1,
+    ...overrides,
+  };
+}
+
+function query(overrides: Partial<SuggestionQuery> = {}): SuggestionQuery {
+  return {
+    fileUri: URI,
+    contentHash: A_HASH,
+    detectorVersion: VERSION,
+    lineCount: 10,
+    ...overrides,
+  };
+}
+
+/** A store under one-hop scope whose current fingerprint the test sets. */
+function oneHopStore(initial = FP1) {
+  let fingerprint = initial;
+  let scope: AnalysisScope = 'oneHopImports';
+  const asked: [string, string][] = [];
+  const store = new SuggestionStore({
+    scope: () => scope,
+    currentFingerprint: (fileUri, contentHash) => {
+      asked.push([fileUri, contentHash]);
+      return fingerprint;
+    },
+  });
+  let changes = 0;
+  store.onChange(() => changes++);
+  return {
+    store,
+    asked,
+    changes: () => changes,
+    setFingerprint: (next: string) => {
+      fingerprint = next;
+    },
+    setScope: (next: AnalysisScope) => {
+      scope = next;
+    },
+  };
+}
+
+describe('old findings leave A when an import changes (US1)', () => {
+  it('hides a context result once A’s fingerprint moves, preview included (US1.1)', async () => {
+    const s = oneHopStore();
+    await s.store.deliver(contextDelivery());
+    expect(s.store.suggestionsFor(query())).toHaveLength(1);
+    s.setFingerprint(FP2);
+    expect(s.store.suggestionsFor(query())).toEqual([]);
+    expect(s.store.forPreview({ ...query(), line: 0 })).toBeUndefined();
+    expect(s.asked.at(-1)).toEqual([URI, A_HASH]);
+  });
+
+  it('shows a new delivery for the new fingerprint (US1.2)', async () => {
+    const s = oneHopStore();
+    await s.store.deliver(contextDelivery());
+    s.setFingerprint(FP2);
+    await s.store.deliver(contextDelivery({ fingerprint: FP2 }));
+    expect(s.store.suggestionsFor(query())).toHaveLength(1);
+  });
+
+  it('shows the old result again when B returns, with no delivery (US1.3)', async () => {
+    const s = oneHopStore();
+    await s.store.deliver(contextDelivery());
+    s.setFingerprint(FP2);
+    expect(s.store.suggestionsFor(query())).toEqual([]);
+    s.setFingerprint(FP1);
+    expect(s.store.suggestionsFor(query())).toHaveLength(1);
+  });
+
+  it('keeps showing a result whose fingerprint hasn’t moved (US1.5)', async () => {
+    const s = oneHopStore();
+    await s.store.deliver(contextDelivery());
+    for (let i = 0; i < 3; i++) {
+      expect(s.store.suggestionsFor(query())).toHaveLength(1);
+    }
+  });
+
+  it('hides a context result that arrived without a fingerprint', async () => {
+    const s = oneHopStore();
+    const { fingerprint: _omitted, ...bare } = contextDelivery();
+    await s.store.deliver(bare);
+    expect(s.store.suggestionsFor(query())).toEqual([]);
+  });
+
+  it('leaves a single-file result to its A-only check (clarification Q5)', async () => {
+    const s = oneHopStore(FP2);
+    const { fingerprint: _f, withContext: _w, ...single } = contextDelivery();
+    await s.store.deliver(single);
+    expect(s.store.suggestionsFor(query())).toHaveLength(1);
+    expect(s.asked).toEqual([]);
+  });
+
+  it('without the option, a context result is shown exactly as before', async () => {
+    const store = new SuggestionStore({ scope: () => 'oneHopImports' });
+    await store.deliver(contextDelivery({ fingerprint: FP2 }));
+    expect(store.suggestionsFor(query())).toHaveLength(1);
+  });
+
+  it('tells listeners when a named file holds a context result, and changes nothing (US1.1)', async () => {
+    const s = oneHopStore();
+    await s.store.deliver(contextDelivery());
+    const before = s.changes();
+    s.store.dependenciesChanged(['file:///w/other/Other.java']);
+    expect(s.changes()).toBe(before);
+    s.store.dependenciesChanged([URI]);
+    expect(s.changes()).toBe(before + 1);
+    expect(s.store.suggestionsFor(query())).toHaveLength(1);
+  });
+
+  it('stays silent for a named file holding only a single-file result', async () => {
+    const s = oneHopStore();
+    const { fingerprint: _f, withContext: _w, ...single } = contextDelivery();
+    await s.store.deliver(single);
+    const before = s.changes();
+    s.store.dependenciesChanged([URI]);
+    expect(s.changes()).toBe(before);
+  });
+
+  it('refresh() tells listeners, as a scope change needs (US5.4)', async () => {
+    const s = oneHopStore();
+    await s.store.deliver(contextDelivery());
+    const before = s.changes();
+    s.setScope('currentFile');
+    s.store.refresh();
+    expect(s.changes()).toBe(before + 1);
+    expect(s.store.suggestionsFor(query())).toEqual([]);
   });
 });
