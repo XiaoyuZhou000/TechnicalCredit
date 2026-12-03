@@ -1651,6 +1651,10 @@ export class Scheduler implements SnapshotSink {
           ...(dependencies !== undefined && { dependencies }),
         },
         active.controller.signal,
+        // Card 23 (constitution XIV): only a one-hop job is guarded; single-file runs are as before.
+        dependencies === undefined
+          ? undefined
+          : { current: () => this.inputsCurrent(state, active) },
       );
     } catch (error) {
       call = Promise.reject(error);
@@ -1825,6 +1829,57 @@ export class Scheduler implements SnapshotSink {
     );
   }
 
+  /**
+   * Card 23: the guard's answer. The request is still the open file's active one, for its latest
+   * content and the detector version now, and the selection for that content has the run's
+   * fingerprint. Reads state only.
+   */
+  private inputsCurrent(state: FileState, active: ActiveRequest): boolean {
+    return (
+      this.isCurrent(state, active) &&
+      state.open &&
+      state.latestHash === active.contentHash &&
+      this.detector.version === active.detectorVersion &&
+      !this.dependenciesMoved(state, active)
+    );
+  }
+
+  /**
+   * Card 23: a one-hop run skipped because its inputs moved before its first request. If the
+   * selection moved and nothing else is pending (the change was capped, say), the latest content
+   * is decided again. If only the text read differs, the index hasn't caught up yet: its report
+   * will schedule the file (card 22), so requeueing now would only read the same old selection
+   * again.
+   */
+  private requeueInputsChanged(state: FileState, active: ActiveRequest): void {
+    const snapshot = state.latestSnapshot;
+    if (
+      !state.open ||
+      state.pending !== undefined ||
+      snapshot === undefined ||
+      state.latestDetectorVersion !== this.detector.version
+    ) {
+      return;
+    }
+    const item: PendingSnapshot = {
+      snapshot,
+      contentHash: state.latestHash,
+      detectorVersion: state.latestDetectorVersion,
+      ...(active.dependencyTriggered === true && {
+        dependencyChange: true as const,
+      }),
+    };
+    if (
+      state.latestHash === active.contentHash &&
+      !this.dependenciesMoved(state, active)
+    ) {
+      this.line(`inputs changed; left for the index ${this.suffix(item)}`);
+      return;
+    }
+    state.pending = item;
+    this.line(`pending (inputs changed) ${this.suffix(item)}`);
+  }
+
   private async settle(
     state: FileState,
     active: ActiveRequest,
@@ -1959,6 +2014,9 @@ export class Scheduler implements SnapshotSink {
     this.observe((o) => o.settled?.(subject, active.n, result));
 
     this.keepIfLiveClosed(state, active, result);
+    if (skipped === 'inputs-changed') {
+      this.requeueInputsChanged(state, active);
+    }
     // Card 21: content whose dependency changed under its run is decided once more, through the
     // cache after the cooldown, like any follow-up. A newer edit takes its place instead.
     if (
