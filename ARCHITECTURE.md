@@ -1068,7 +1068,13 @@ Unchanged: the cache key and format, the detector and context versions, current-
 
 A burst of 20 importers across 5 changed files queued 20, made 20 calls, held 18 and never ran more than 2 at once. SC-007: the display check for a file with 8 dependencies is asserted under 1 ms (median of 20 runs).
 
-**Extension Host check (F5):** pending.
+**Extension Host check (F5)**, 2026-12-03, mock mode, `src/test` as the workspace, "Current file and its direct imports", with `background/fixtures/onehop/app/OrderService.java` (A) and `domain/Order.java` (B). The engineer confirmed quickstart steps 1–6. Metadata-only lines, paths shortened:
+
+- **A's first result** (step 2): the startup decision came before the scan ended (`index incomplete`, `fp e846c5a5`, `waiting for index`). After `index ready: 61 files`, it was decided again as `cache miss … deps=2 fp f1082660`, then `start #1` and `cache stored 2 findings … fp f1082660`, and A's hints showed.
+- **B edited while A is open** (step 3): three edits to B in 1.2 s logged `dependency changed …/Order.java: relevant=1 scheduled=1 capped=0`, then `scheduled=0` twice, each moving A's quiet period. A's hints hid as soon as B changed. At the deadline A missed under a new fingerprint (`cache miss … fp 600bfc1d`) and `start #2` ran beside B's own `start #3`, two at once, then `cache stored … fp 600bfc1d` and `result current #2`.
+- **B undone** (step 4): undoing B back to its first text (`sha 8a7a40bd`) 2 s after A's new result logged `scheduled=1`, then `scheduled=0` twice. A was then decided as `cache hit 2 findings … fp f1082660`, A's first fingerprint, with no `start` line, and its earlier hints showed again.
+- **Counters** (step 6): the status page's "Dependency-triggered work" group showed queued 2, capped 0, cache hits 1, detector calls 1, held 0 and rechecked 0. That matches the log: the two `pending (dependency changed)` lines, `start #2`, and the cache hit for `fp f1082660`. The session counts showed 3 analyses, 3 cache hits, 4 misses and 3 stores.
+- **Not exercised in the Extension Host**: step 5 (B edited and undone before A is decided; covered offline by US1.3), step 7 (an accepted annotation kept when B changes; covered offline by US6.1), step 8 (switching to "Current file only"; covered offline by the scope-change test), and the pre-request check, which mock mode can't show because the mock detector sends no requests.
 
 ## Live integration outline
 
