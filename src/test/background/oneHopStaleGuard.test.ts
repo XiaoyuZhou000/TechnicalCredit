@@ -1,4 +1,8 @@
+import { SuggestionStore } from '@/background/suggestions/suggestionStore';
+import { DEFAULT_CONTEXT_LIMITS } from '@/context/dependencyContext/limits';
+import { manualDependencyContext } from '@/context/dependencyContext/manual';
 import type { AnalysisScope } from '@/context/dependencyContext/types';
+import { extractSummary } from '@/context/javaParser';
 import { flush, startE2E, W } from '@/test/background/endToEndHarness';
 import { createFakeTimers } from '@/test/background/fakeTimers';
 import { fileUri } from '@/test/background/memoryWorkspace';
@@ -154,5 +158,102 @@ describe('every importer hides at once, past the fan-out bound too (US1.4)', () 
       expect(e2e.visible(doc)).toEqual([]);
     }
     e2e.shutdown();
+  });
+});
+
+describe('hiding never touches the engineer’s text (US6)', () => {
+  it('keeps an accepted annotation in A’s text when B changes (US6.1)', async () => {
+    const { ws, e2e, doc } = await setup();
+    const line = e2e.visible(doc)[0]?.line ?? -1;
+    expect(await e2e.click(doc, line)).toBe('previewed');
+    e2e.accept(doc, e2e.pendingIds(doc)[0] ?? '');
+    const accepted = doc.getText();
+    expect(accepted).toContain('@TechnicalCredit({');
+    await editOrderOnDisk(ws, renamed(ws));
+    await e2e.tick(LONG);
+    await flush(50);
+    expect(doc.getText()).toBe(accepted);
+    e2e.shutdown();
+  });
+
+  it('keeps a dismissed finding dismissed after A’s result for A+B2 (US6.2)', async () => {
+    const { ws, e2e, doc, script } = await setup();
+    const [dismissedLine, otherLine] = e2e.visible(doc).map((s) => s.line);
+    expect(otherLine).toBeDefined();
+    expect(await e2e.click(doc, dismissedLine ?? -1)).toBe('previewed');
+    e2e.dismiss(doc, e2e.pendingIds(doc)[0] ?? '');
+    await e2e.tick(LONG);
+    await flush(50);
+    expect(e2e.visible(doc).map((s) => s.line)).toEqual([otherLine]);
+    script.abstraction = tagged('second');
+    await editOrderOnDisk(ws, renamed(ws));
+    await e2e.tick(LONG);
+    await flush(50);
+    expect(e2e.started()).toBe(2);
+    const visible = e2e.visible(doc);
+    expect(JSON.stringify(visible)).toContain('benefit second');
+    expect(visible.map((s) => s.line)).toEqual([otherLine]);
+    e2e.shutdown();
+  });
+
+  it('leaves a pending preview in place when B changes, and Accept still applies it (US6.3)', async () => {
+    const { ws, e2e, doc } = await setup();
+    const line = e2e.visible(doc)[0]?.line ?? -1;
+    expect(await e2e.click(doc, line)).toBe('previewed');
+    const previewed = doc.getText();
+    const ids = e2e.pendingIds(doc);
+    expect(ids).toHaveLength(1);
+    await editOrderOnDisk(ws, renamed(ws));
+    await e2e.tick(LONG);
+    await flush(50);
+    expect(e2e.pendingIds(doc)).toEqual(ids);
+    expect(doc.getText()).toBe(previewed);
+    // Held for labeling: B's change starts nothing while the preview is pending.
+    expect(e2e.started()).toBe(1);
+    e2e.accept(doc, ids[0] ?? '');
+    expect(e2e.pendingIds(doc)).toEqual([]);
+    expect(doc.getText()).toBe(previewed);
+    e2e.shutdown();
+  });
+
+  it('gives the manual command the same input for A, and it never asks the suggestion store (US6.4)', async () => {
+    const { ws, e2e } = await setup();
+    await editOrderOnDisk(ws, renamed(ws));
+    const methods = [
+      'deliver',
+      'suggestionsFor',
+      'forPreview',
+      'dependenciesChanged',
+      'refresh',
+    ] as const;
+    const spies = methods.map((m) => jest.spyOn(SuggestionStore.prototype, m));
+    const manual = (w: OneHopWorkspace) =>
+      manualDependencyContext(
+        { fileUri: SERVICE, content: w.files.get(SERVICE) ?? '' },
+        { scope: 'oneHopImports', applicability: 'backgroundAndManual' },
+        {
+          index: w.index,
+          readText: w.readText,
+          hash: w.hash,
+          summarise: extractSummary,
+          limits: DEFAULT_CONTEXT_LIMITS,
+          log: () => {},
+        },
+      );
+    try {
+      const withBackground = await manual(ws);
+      for (const spy of spies) {
+        expect(spy).not.toHaveBeenCalled();
+      }
+      // A workspace with the same files and no background session at all.
+      const fresh = await oneHopWorkspace({ [ORDER]: renamed(ws) });
+      expect(withBackground).toEqual(await manual(fresh));
+      expect(JSON.stringify(withBackground)).toContain('totalQuantity');
+    } finally {
+      for (const spy of spies) {
+        spy.mockRestore();
+      }
+      e2e.shutdown();
+    }
   });
 });
