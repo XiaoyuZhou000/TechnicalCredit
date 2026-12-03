@@ -154,6 +154,11 @@ describe('every importer hides at once, past the fan-out bound too (US1.4)', () 
         ),
       ),
     ).toBe(true);
+    expect(e2e.assembly.scheduler.dependencyStats()).toMatchObject({
+      queued: 4,
+      capped: 2,
+    });
+    // The 2 capped files aren't scheduled, yet their hints hide too.
     for (const doc of docs) {
       expect(e2e.visible(doc)).toEqual([]);
     }

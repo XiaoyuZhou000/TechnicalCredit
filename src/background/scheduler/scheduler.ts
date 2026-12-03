@@ -271,6 +271,28 @@ export interface SchedulerStats {
 }
 
 /**
+ * Card 23 (clarification Q3): what happened to dependency-triggered work, counted from 0 for the
+ * scheduler's life. Work counts as dependency-triggered when card 22 made it pending, a fresh look
+ * turned a report into it, or it was requeued after an `inputs-changed` skip of such work. Each
+ * queued item ends in at most one of `cacheHits`, `calls` or `rechecked`, or in a skip for another
+ * reason, counted only in `SchedulerStats.skipped`; an edit to A that replaces it ends it uncounted.
+ */
+export interface DependencyStats {
+  /** Made pending by a dependency change, a fresh look, or a requeue after `rechecked`. */
+  readonly queued: number;
+  /** Files left out by card 22's fan-out bound, marked for a fresh look. */
+  readonly capped: number;
+  /** Decisions for such work the cache answered, with no detector call. */
+  readonly cacheHits: number;
+  /** Detector runs for such work that settled with something other than a skip. */
+  readonly calls: number;
+  /** Times such work waited in the slot queue: for a slot, for admission or for the index. */
+  readonly held: number;
+  /** Runs for such work that sent nothing because their inputs moved first. */
+  readonly rechecked: number;
+}
+
+/**
  * A file's latest detector result or cache answer, as card 09's status page shows it. Whether
  * it is current is decided when read, never stored, so a result can't go stale unnoticed.
  */
@@ -485,6 +507,14 @@ export class Scheduler implements SnapshotSink {
     slotWaits: 0,
     liveWaits: 0,
   };
+  private readonly dependencyCounts: Record<keyof DependencyStats, number> = {
+    queued: 0,
+    capped: 0,
+    cacheHits: 0,
+    calls: 0,
+    held: 0,
+    rechecked: 0,
+  };
   private runningCount = 0;
   /** Files whose due work waits for a free slot, oldest first (card 11). */
   private slotQueue: FileState[] = [];
@@ -556,6 +586,7 @@ export class Scheduler implements SnapshotSink {
       // activation or an unchanged save, is decided as a change. Card 23: it is still the
       // dependency's work, so it is counted as such.
       item = { ...item, dependencyChange: true };
+      this.dependencyCounts.queued++;
       this.line(`fresh look ${this.suffix(item)}`);
     }
     if (state === undefined) {
@@ -706,6 +737,7 @@ export class Scheduler implements SnapshotSink {
     }
     for (const state of capped) {
       state.freshLook = true;
+      this.dependencyCounts.capped++;
       this.line(`fan-out capped ${this.latestSuffix(state)}`);
     }
     this.changed();
@@ -767,6 +799,7 @@ export class Scheduler implements SnapshotSink {
     const subject = this.subjectOf(state, item);
     this.observe((o) => o.changed?.(subject));
     this.counts.pendingHeld++;
+    this.dependencyCounts.queued++;
     this.line(`pending (dependency changed) ${this.suffix(item)}`);
     state.pending = item;
     if (state.active === undefined) {
@@ -958,6 +991,11 @@ export class Scheduler implements SnapshotSink {
 
   stats(): SchedulerStats {
     return Object.freeze({ ...this.counts });
+  }
+
+  /** Card 23: read-only counts for dependency-triggered work; see `DependencyStats`. */
+  dependencyStats(): DependencyStats {
+    return Object.freeze({ ...this.dependencyCounts });
   }
 
   /** Detector calls started and not yet settled, across all files (card 11). */
@@ -1451,6 +1489,9 @@ export class Scheduler implements SnapshotSink {
       { recheck },
     );
     if (lookup.hit) {
+      if (item.dependencyChange === true) {
+        this.dependencyCounts.cacheHits++;
+      }
       const findings = lookup.entry.output.findings.length;
       state.lastOutcome = {
         source: 'cache',
@@ -1557,6 +1598,9 @@ export class Scheduler implements SnapshotSink {
       return;
     }
     state.slotWait = { followUp: false, ...missed };
+    if (item.dependencyChange === true) {
+      this.dependencyCounts.held++;
+    }
     const subject = this.subjectOf(state, item);
     this.observe((o) => o.slotWait?.(subject));
     this.slotQueue.push(state);
@@ -1877,6 +1921,9 @@ export class Scheduler implements SnapshotSink {
       return;
     }
     state.pending = item;
+    if (item.dependencyChange === true) {
+      this.dependencyCounts.queued++;
+    }
     this.line(`pending (inputs changed) ${this.suffix(item)}`);
   }
 
@@ -1887,8 +1934,17 @@ export class Scheduler implements SnapshotSink {
   ): Promise<void> {
     const result = await call;
     // Before the current check: a skip made no call whether or not its result is still wanted.
-    if (skipReasonOf(result) !== undefined) {
+    const skippedFor = skipReasonOf(result);
+    if (skippedFor !== undefined) {
       this.counts.skipped++;
+    }
+    // Card 23: likewise, a call for dependency-triggered work happened whether or not it's wanted.
+    if (active.dependencyTriggered === true) {
+      if (skippedFor === undefined) {
+        this.dependencyCounts.calls++;
+      } else if (skippedFor === 'inputs-changed') {
+        this.dependencyCounts.rechecked++;
+      }
     }
     if (!this.isCurrent(state, active)) {
       return;
@@ -1971,7 +2027,7 @@ export class Scheduler implements SnapshotSink {
     state.active = undefined;
     this.runningCount--;
     const at = this.clock.now();
-    const skipped = skipReasonOf(result);
+    const skipped = skippedFor;
     // A skip made no call, so it starts no cooldown and leaves an earlier one as it was.
     if (skipped === undefined) {
       state.lastSettledAt = at;
