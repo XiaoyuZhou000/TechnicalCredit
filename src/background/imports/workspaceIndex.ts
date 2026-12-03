@@ -17,6 +17,7 @@ import {
 } from '@/background/imports/skipRules';
 import {
   REASON_KINDS,
+  type DependencyChange,
   type DiskReader,
   type ImportersView,
   type IndexChange,
@@ -123,6 +124,9 @@ export class WorkspaceIndex implements SnapshotSink {
   private importers = new Map<string, readonly string[]>();
   private readonly summaries = new Map<string, string>();
   private readonly listeners = new Set<(change: IndexChange) => void>();
+  private readonly dependencyListeners = new Set<
+    (change: DependencyChange) => void
+  >();
   private readonly waiters: (() => void)[] = [];
   private pendingScans = 0;
   /** Folders whose last scan was cut short by the file-count bound. */
@@ -365,6 +369,17 @@ export class WorkspaceIndex implements SnapshotSink {
     };
   }
 
+  /**
+   * Card 22: which open files an applied update may affect, for the scheduler to decide on.
+   * Silent until the first scan has ended (clarification Q5). Returns the unsubscribe.
+   */
+  onDependencyChange(listener: (change: DependencyChange) => void): () => void {
+    this.dependencyListeners.add(listener);
+    return () => {
+      this.dependencyListeners.delete(listener);
+    };
+  }
+
   /** Resolves once nothing is left to apply; tests await it instead of waiting on time. */
   settled(): Promise<void> {
     if (!this.draining && this.idle()) {
@@ -384,6 +399,7 @@ export class WorkspaceIndex implements SnapshotSink {
     this.scan.length = 0;
     this.live.clear();
     this.listeners.clear();
+    this.dependencyListeners.clear();
     this.releaseWaiters();
     this.endFirstScan();
     this.scanEndedListeners.clear();
@@ -676,6 +692,7 @@ export class WorkspaceIndex implements SnapshotSink {
         documentVersion: snapshot.version,
         contentHash,
       }),
+      snapshot.observedAt,
     );
   }
 
@@ -795,11 +812,21 @@ export class WorkspaceIndex implements SnapshotSink {
 
   // ---- Applying an update ----
 
-  private apply(uri: string, next: IndexEntry | undefined): void {
+  /** `observedAt` is the snapshot's time for an open document; disk and removal work use now. */
+  private apply(
+    uri: string,
+    next: IndexEntry | undefined,
+    observedAt = this.options.now(),
+  ): void {
     const previous = this.entries.get(uri);
     if (previous === undefined && next === undefined) {
       return;
     }
+    // Card 22: the files that import it before the update, which a delete or rename removes.
+    const contentChanged = previous?.contentHash !== next?.contentHash;
+    const importersBefore = contentChanged
+      ? (this.importers.get(uri) ?? [])
+      : [];
     const tableChanged =
       this.declarationKey(previous) !== this.declarationKey(next);
     if (previous !== undefined) {
@@ -811,8 +838,51 @@ export class WorkspaceIndex implements SnapshotSink {
       this.retable(next);
     }
     const opened = this.files.get(uri)?.open === true;
-    if (tableChanged || opened || this.resolutions.has(uri)) {
-      this.reresolve();
+    const resolutionsChanged =
+      tableChanged || opened || this.resolutions.has(uri)
+        ? this.reresolve()
+        : [];
+    this.reportDependents(uri, observedAt, [
+      ...importersBefore,
+      ...(contentChanged ? (this.importers.get(uri) ?? []) : []),
+      ...resolutionsChanged,
+    ]);
+  }
+
+  /** Card 22: open files other than `uri` only; nothing before the first scan has ended. */
+  private reportDependents(
+    uri: string,
+    observedAt: number,
+    candidates: readonly string[],
+  ): void {
+    if (
+      this.disposed ||
+      !this.scanEnded ||
+      this.dependencyListeners.size === 0
+    ) {
+      return;
+    }
+    const dependents = sorted(
+      new Set(
+        candidates.filter(
+          (other) => other !== uri && this.files.get(other)?.open === true,
+        ),
+      ),
+    );
+    if (dependents.length === 0) {
+      return;
+    }
+    const change: DependencyChange = Object.freeze({
+      changed: uri,
+      observedAt,
+      dependents: Object.freeze(dependents),
+    });
+    for (const listener of [...this.dependencyListeners]) {
+      try {
+        listener(change);
+      } catch {
+        this.log(`${this.stamp()} index dependency listener threw`);
+      }
     }
   }
 
@@ -865,8 +935,11 @@ export class WorkspaceIndex implements SnapshotSink {
     }
   }
 
-  /** Open files are few and lookups are O(1), so every open file is re-resolved (research R6). */
-  private reresolve(): void {
+  /**
+   * Open files are few and lookups are O(1), so every open file is re-resolved (research R6).
+   * Returns the URIs whose resolutions changed (card 22).
+   */
+  private reresolve(): readonly string[] {
     const next = new Map<string, readonly Resolution[]>();
     for (const uri of this.openUris()) {
       const entry = this.entries.get(uri);
@@ -880,7 +953,7 @@ export class WorkspaceIndex implements SnapshotSink {
       (uri) => !sameResolutions(this.resolutions.get(uri), next.get(uri)),
     );
     if (resolutionsChanged.length === 0) {
-      return;
+      return resolutionsChanged;
     }
     const collected = new Map<string, Set<string>>();
     for (const [uri, resolutions] of next) {
@@ -912,6 +985,7 @@ export class WorkspaceIndex implements SnapshotSink {
       resolutionsChanged: Object.freeze(resolutionsChanged),
       importersChanged: Object.freeze(importersChanged),
     });
+    return resolutionsChanged;
   }
 
   private emit(change: IndexChange): void {
