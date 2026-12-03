@@ -14,6 +14,7 @@ import type {
   FileSnapshot,
   SnapshotSink,
 } from '@/background/events/fileEvents';
+import type { DependencyChange } from '@/background/imports/types';
 import type { Clock } from '@/background/scheduler/clock';
 import type {
   SchedulerObserver,
@@ -42,6 +43,13 @@ export const DEFAULT_COOLDOWN_MS = 10_000;
 export const DEFAULT_MAX_CONCURRENT = 2;
 
 /**
+ * Card 22's fan-out bound: the most files one dependency change schedules (clarification Q2).
+ * Twice `DEFAULT_MAX_CONCURRENT`, so one change fills both call slots and one more round; the
+ * rest are decided at their next report.
+ */
+export const DEFAULT_MAX_FAN_OUT = 4;
+
+/**
  * Node runs a timer with any longer delay after 1 ms, so a longer duration would make `wake`
  * reschedule itself in a tight loop.
  */
@@ -53,6 +61,13 @@ function durationOption(name: string, value: number): number {
     throw new RangeError(
       `${name} must be between 0 and ${MAX_TIMER_MS} ms, got ${value}`,
     );
+  }
+  return value;
+}
+
+function fanOutOption(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new RangeError(`maxFanOut must be a whole number ≥ 1, got ${value}`);
   }
   return value;
 }
@@ -132,6 +147,8 @@ export interface SchedulerOptions {
     waiting(): boolean;
     onChange(listener: () => void): () => void;
   };
+  /** Card 22: the most files one dependency change schedules; the rest get a fresh look. */
+  readonly maxFanOut?: number;
 }
 
 /** Never carries file text, so it is safe to log or keep. */
@@ -304,6 +321,8 @@ interface PendingSnapshot {
   readonly liveRetry?: boolean;
   /** Card 21: queued again once because a dependency changed under its run. */
   readonly dependencyRetry?: true;
+  /** Card 22: made pending because a file it imports changed; labels its log line only. */
+  readonly dependencyChange?: true;
   readonly snapshot: FileSnapshot;
   readonly contentHash: string;
   /** Detector version when it was observed: the same content under another version is new work. */
@@ -328,9 +347,20 @@ interface FileState {
   latestHash: string;
   /** Detector version when `latestHash` was observed; a new version makes old content new work. */
   latestDetectorVersion: string;
-  /** `observedAt` of the latest first report or meaningful change; card 06 debounces from it. */
+  /**
+   * `observedAt` of the latest first report or meaningful change; card 06 debounces from it.
+   * Card 22: a relevant change to an imported file moves it too.
+   */
   lastChangeAt: number;
   open: boolean;
+  /** Card 22: the newest snapshot while open, repeats included; what a dependency change re-queues. */
+  latestSnapshot?: FileSnapshot;
+  /** Card 22: `observedAt` of the latest report of any kind; orders a capped fan-out. */
+  lastReportAt: number;
+  /** Card 22: the key of the latest cache decision or stored result, to tell a relevant change. */
+  lastKey?: string;
+  /** Card 22: left out by the fan-out bound; the next report is decided as a change. */
+  freshLook?: true;
   lastSettledAt?: number;
   /** For card 09's status page; set on every settle and every cache hit. */
   lastOutcome?: LastOutcome;
@@ -418,6 +448,7 @@ export class Scheduler implements SnapshotSink {
   private readonly quietMs: number;
   private readonly cooldownMs: number;
   private readonly maxConcurrent: number;
+  private readonly maxFanOut: number;
   private readonly onSettled?: (event: SettledRequest) => void;
   private readonly onDelivery?: (delivery: DeliveredResult) => void;
   private readonly selectContext: SchedulerOptions['selectContext'];
@@ -468,6 +499,7 @@ export class Scheduler implements SnapshotSink {
     this.maxConcurrent = concurrencyOption(
       options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT,
     );
+    this.maxFanOut = fanOutOption(options.maxFanOut ?? DEFAULT_MAX_FAN_OUT);
     this.onSettled = options.onSettled;
     this.onDelivery = options.onDelivery;
     this.selectContext = options.selectContext;
@@ -503,8 +535,15 @@ export class Scheduler implements SnapshotSink {
       contentHash === state.latestHash &&
       detectorVersion === state.latestDetectorVersion
     ) {
-      this.repeat(state, item);
-      return;
+      state.latestSnapshot = snapshot;
+      state.lastReportAt = snapshot.observedAt;
+      if (state.freshLook !== true) {
+        this.repeat(state, item);
+        return;
+      }
+      // Card 22 (clarification Q1): left out by a fan-out bound, so this report, even an
+      // activation or an unchanged save, is decided as a change.
+      this.line(`fresh look ${this.suffix(item)}`);
     }
     if (state === undefined) {
       state = {
@@ -515,6 +554,8 @@ export class Scheduler implements SnapshotSink {
         latestDetectorVersion: detectorVersion,
         lastChangeAt: snapshot.observedAt,
         open: true,
+        latestSnapshot: snapshot,
+        lastReportAt: snapshot.observedAt,
       };
       this.states.set(key, state);
     } else {
@@ -524,6 +565,9 @@ export class Scheduler implements SnapshotSink {
       state.latestDetectorVersion = detectorVersion;
       state.lastChangeAt = snapshot.observedAt;
       state.open = true;
+      state.latestSnapshot = snapshot;
+      state.lastReportAt = snapshot.observedAt;
+      state.freshLook = undefined;
     }
     const subject = this.subjectOf(state, item);
     this.observe((o) => o.changed?.(subject));
@@ -565,6 +609,8 @@ export class Scheduler implements SnapshotSink {
     this.cancelWakeup(state);
     state.interrupted = undefined;
     state.open = false;
+    state.latestSnapshot = undefined;
+    state.freshLook = undefined;
     // An active request is left to finish: a success is still worth caching for a reopen.
     this.forgetIfClosed(state);
     // A close with nothing pending logs no decision, but the file did change (PR #12 review).
@@ -584,6 +630,140 @@ export class Scheduler implements SnapshotSink {
     this.slotQueue = [];
     this.held.clear();
     this.runningCount = 0;
+  }
+
+  /**
+   * Card 22 (constitution XIII): the index reports that an applied update may affect these open
+   * files. The assembly calls this only under one-hop scope. Each open file is decided here:
+   * - with pending work, its quiet period counts from the change and nothing else moves;
+   * - otherwise, it is relevant only if its current fingerprint differs from its latest work's;
+   * - at most `maxFanOut` relevant files are made pending, most recently reported first, and the
+   *   rest are marked for a fresh look at their next report (clarifications Q1–Q3).
+   * A running request is never cancelled; every limit and the cache recheck still apply.
+   */
+  dependenciesChanged(change: DependencyChange): void {
+    if (this.disposed) {
+      return;
+    }
+    const named = new Set(change.dependents);
+    const moved: FileState[] = [];
+    const relevant: FileState[] = [];
+    for (const state of this.states.values()) {
+      if (
+        !state.open ||
+        state.latestSnapshot === undefined ||
+        !named.has(state.fileUri)
+      ) {
+        continue;
+      }
+      if (state.pending !== undefined) {
+        moved.push(state);
+        continue;
+      }
+      const latest =
+        state.active === undefined
+          ? state.lastKey
+          : (state.active.dependencies?.fingerprint ??
+            state.active.contentHash);
+      if (
+        latest === undefined ||
+        this.currentKey(state, state.latestHash) !== latest
+      ) {
+        relevant.push(state);
+      }
+    }
+    if (moved.length === 0 && relevant.length === 0) {
+      return;
+    }
+    relevant.sort(
+      (a, b) =>
+        b.lastReportAt - a.lastReportAt ||
+        (a.fileUri < b.fileUri ? -1 : a.fileUri > b.fileUri ? 1 : 0),
+    );
+    const scheduled = relevant.slice(0, this.maxFanOut);
+    const capped = relevant.slice(this.maxFanOut);
+    this.line(
+      `dependency changed ${change.changed}: relevant=${moved.length + relevant.length} scheduled=${scheduled.length} capped=${capped.length}`,
+    );
+    for (const state of moved) {
+      this.moveForDependency(state, change.observedAt);
+    }
+    for (const state of scheduled) {
+      this.triggerForDependency(state, change.observedAt);
+    }
+    for (const state of capped) {
+      state.freshLook = true;
+      this.line(`fan-out capped ${this.latestSuffix(state)}`);
+    }
+    this.changed();
+  }
+
+  /** The key a cache decision for this content would use now: its fingerprint, or its hash. */
+  private currentKey(state: FileState, contentHash: string): string {
+    return (
+      this.selectContext?.(
+        { workspaceId: state.workspaceId, fileUri: state.fileUri, contentHash },
+        'protect',
+      )?.fingerprint ?? contentHash
+    );
+  }
+
+  private latestSuffix(state: FileState): string {
+    const snapshot = state.latestSnapshot;
+    return snapshot === undefined
+      ? state.fileUri
+      : this.suffix({
+          snapshot,
+          contentHash: state.latestHash,
+          detectorVersion: state.latestDetectorVersion,
+        });
+  }
+
+  /** Pending work already covers the change; only its quiet period moves (FR-005). */
+  private moveForDependency(state: FileState, observedAt: number): void {
+    const pending = state.pending;
+    if (pending === undefined) {
+      return;
+    }
+    state.lastChangeAt = Math.max(state.lastChangeAt, observedAt);
+    if (state.active === undefined) {
+      this.advance(state);
+    } else if (this.isDue(state)) {
+      this.cancelWakeup(state);
+    } else {
+      this.ensureWakeup(state, pending);
+    }
+  }
+
+  /** The file's latest content becomes its pending work, as if it changed when B did (FR-007). */
+  private triggerForDependency(state: FileState, observedAt: number): void {
+    const snapshot = state.latestSnapshot;
+    if (snapshot === undefined) {
+      return;
+    }
+    const item: PendingSnapshot = {
+      snapshot,
+      contentHash: state.latestHash,
+      detectorVersion: state.latestDetectorVersion,
+      dependencyChange: true,
+    };
+    state.lastChangeAt = Math.max(state.lastChangeAt, observedAt);
+    // A dependency change is a new trigger, as an edit is (research R8).
+    state.interrupted = undefined;
+    state.freshLook = undefined;
+    const subject = this.subjectOf(state, item);
+    this.observe((o) => o.changed?.(subject));
+    this.counts.pendingHeld++;
+    this.line(`pending (dependency changed) ${this.suffix(item)}`);
+    state.pending = item;
+    if (state.active === undefined) {
+      this.advance(state);
+    } else if (this.isDue(state)) {
+      // The running request's settlement starts this work.
+      this.cancelWakeup(state);
+    } else {
+      this.ensureWakeup(state, item);
+    }
   }
 
   /**
@@ -1144,7 +1324,8 @@ export class Scheduler implements SnapshotSink {
     if (
       active !== undefined &&
       item.contentHash === active.contentHash &&
-      item.detectorVersion === active.detectorVersion
+      item.detectorVersion === active.detectorVersion &&
+      !this.dependenciesMoved(state, active)
     ) {
       if (state.pending === undefined) {
         this.counts.duplicates++;
@@ -1186,6 +1367,28 @@ export class Scheduler implements SnapshotSink {
   }
 
   /**
+   * Card 22 (FR-008): the running request carried a selection, and the selection for the same
+   * content now has another fingerprint, so a file it imports changed under it. Its content is
+   * then new work, not a duplicate. Single-file runs and a selection that is gone (another
+   * scope, or the index behind) compare by content alone, as before.
+   */
+  private dependenciesMoved(state: FileState, active: ActiveRequest): boolean {
+    const running = active.dependencies?.fingerprint;
+    if (running === undefined || this.selectContext === undefined) {
+      return false;
+    }
+    const now = this.selectContext(
+      {
+        workspaceId: state.workspaceId,
+        fileUri: state.fileUri,
+        contentHash: active.contentHash,
+      },
+      'protect',
+    );
+    return now !== undefined && now.fingerprint !== running;
+  }
+
+  /**
    * The cache decision. Card 21: under one-hop scope the selection made here, and its
    * fingerprint, are the key for this lookup and for the call this decision may start.
    */
@@ -1207,6 +1410,9 @@ export class Scheduler implements SnapshotSink {
       'decision',
     );
     const key = selection?.fingerprint ?? item.contentHash;
+    // Card 22: what a later dependency change is compared with; this decision is the fresh look.
+    state.lastKey = key;
+    state.freshLook = undefined;
     // Looked up again because another window may have stored it meanwhile, but a miss that
     // queued this same work was already counted.
     const recheck =
@@ -1681,6 +1887,10 @@ export class Scheduler implements SnapshotSink {
       );
     }
 
+    // Card 22: the key the result is filed under is what a later dependency change compares with.
+    if (result.ok && plan.key !== undefined) {
+      state.lastKey = plan.key;
+    }
     state.active = undefined;
     this.runningCount--;
     const at = this.clock.now();
