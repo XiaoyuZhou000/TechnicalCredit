@@ -105,9 +105,13 @@ function realDetector(claude: FakeClaude, clock = createFakeTimers()) {
   return { detector, builds };
 }
 
-/** Lets the detector's awaits run until `done` holds. */
+/**
+ * Lets the detector's awaits run until `done` holds. Bounded by real time, not rounds: the first
+ * parse after start-up loads the grammar, which can take many event-loop turns.
+ */
 async function until(done: () => boolean): Promise<void> {
-  for (let i = 0; i < 100 && !done(); i++) {
+  const deadline = Date.now() + 5000;
+  while (!done() && Date.now() < deadline) {
     await settle();
   }
 }
