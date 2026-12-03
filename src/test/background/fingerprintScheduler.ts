@@ -203,6 +203,10 @@ export function harness(
     readonly cooldownMs?: number;
     readonly maxConcurrent?: number;
     readonly indexWait?: SchedulerOptions['indexWait'];
+    /** Card 22: the timing and fan-out suites set these; card 21's keep the defaults. */
+    readonly quietMs?: number;
+    readonly maxFanOut?: number;
+    readonly admission?: SchedulerOptions['admission'];
   } = {},
 ): Harness {
   const detector = new ScriptedDetector();
@@ -219,7 +223,7 @@ export function harness(
     hash: sha256Hex,
     log: (line) => lines.push(line),
     clock,
-    quietMs: 0,
+    quietMs: options.quietMs ?? 0,
     cooldownMs: options.cooldownMs ?? 0,
     maxConcurrent: options.maxConcurrent ?? 0,
     onSettled: (event) => events.push(event),
@@ -233,6 +237,12 @@ export function harness(
     ...(options.indexWait === undefined
       ? {}
       : { indexWait: options.indexWait }),
+    ...(options.maxFanOut === undefined
+      ? {}
+      : { maxFanOut: options.maxFanOut }),
+    ...(options.admission === undefined
+      ? {}
+      : { admission: options.admission }),
   });
   return {
     scheduler,

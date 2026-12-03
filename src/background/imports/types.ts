@@ -66,6 +66,22 @@ export interface IndexChange {
   readonly importersChanged: readonly string[];
 }
 
+/**
+ * Card 22: sent once per applied update that can change another open file's one-hop context,
+ * after the first scan has ended. Metadata only; the scheduler decides what, if anything, to do.
+ */
+export interface DependencyChange {
+  /** The file whose entry was applied. */
+  readonly changed: string;
+  /** The snapshot's `observedAt` for an open document, else the index's `now()` when applied. */
+  readonly observedAt: number;
+  /**
+   * Sorted, unique, non-empty URIs of open files other than `changed`: its importers before and
+   * after the update when its content changed, and every open file whose resolutions changed.
+   */
+  readonly dependents: readonly string[];
+}
+
 /** How core reads files that aren't open. Both resolve `undefined` rather than throwing. */
 export interface DiskReader {
   /** Size in bytes, or `undefined` when the file doesn't exist. */

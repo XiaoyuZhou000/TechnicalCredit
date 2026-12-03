@@ -20,6 +20,7 @@ import {
 } from '@/background/live/liveController';
 import { QuotaLedger } from '@/background/live/quotaLedger';
 import type { QuotaStore } from '@/background/live/quotaStore';
+import type { DependencyChange } from '@/background/imports/types';
 import type { Clock } from '@/background/scheduler/clock';
 import {
   DEFAULT_COOLDOWN_MS,
@@ -81,10 +82,16 @@ export interface BackgroundDeps {
    * that predates card 20), every analysis takes the single-file path.
    */
   readonly context?: {
-    /** Card 19's index; card 21 also needs its first-scan signal (constitution XI). */
+    /**
+     * Card 19's index; card 21 also needs its first-scan signal (constitution XI), and card 22
+     * its report of which open files an update may affect.
+     */
     readonly index: ImportSource & {
       firstScanEnded(): boolean;
       onFirstScanEnded(listener: () => void): () => void;
+      onDependencyChange(
+        listener: (change: DependencyChange) => void,
+      ): () => void;
     };
     /** An open document's latest text, else the disk's; `undefined` when unreadable. */
     readonly readText: (uri: string) => Promise<string | undefined>;
@@ -267,6 +274,13 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
       },
     }),
   });
+  // Card 22 (constitution XIII): the index reports and the scheduler decides, under one-hop
+  // scope only; a change under current-file scope schedules nothing.
+  const stopDependencyChanges = context?.index.onDependencyChange((change) => {
+    if (context.scope() === 'oneHopImports') {
+      scheduler.dependenciesChanged(change);
+    }
+  });
   const presenter = new SuggestionPresenter({
     store: suggestions,
     detectorVersion: () => detector.version,
@@ -301,6 +315,7 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
       resolved: ({ id, outcome }) => presenter.resolved(id, outcome),
     },
     dispose: () => {
+      stopDependencyChanges?.();
       suggestions.dispose();
       scheduler.dispose();
       stopGateLog();
