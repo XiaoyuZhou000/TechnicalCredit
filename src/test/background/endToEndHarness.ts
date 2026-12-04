@@ -242,7 +242,7 @@ const fileNameOf = (fileUri: string): string =>
 
 /**
  * One extension session over the given stores; `restart()` starts another over the same ones.
- * `carried` is for one-hop restarts only (`hop.restart`).
+ * `carried` is for one-hop restarts only (`restartOneHop`).
  */
 export function startE2E(options: E2EOptions = {}, carried: Carried = {}) {
   const clock = options.clock ?? createFakeTimers();
