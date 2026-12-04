@@ -68,6 +68,7 @@ export class SuggestionLens
             {
               title: hintTitle(
                 suggestion.mock,
+                suggestion.mode,
                 suggestion.unreadableDependencies,
               ),
               command: PREVIEW_SUGGESTION_COMMAND,

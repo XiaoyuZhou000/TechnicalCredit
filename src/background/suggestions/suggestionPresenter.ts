@@ -1,17 +1,27 @@
 import type { DetectorFinding } from '@/background/detector/detector';
 import type { SuggestionStore } from '@/background/suggestions/suggestionStore';
 import type { TypeIdentity } from '@/background/suggestions/typeKeys';
+import { type AnalysisMode, hintLabel } from '@/comment/analysisMode';
 import {
   formatTCComment,
   MOCK_SUGGESTION_COMMENT,
 } from '@/comment/formatComment';
 import type { PendingOutcome } from '@/comment/pendingPreviews';
 
-/** A hint's title; a mock one says plainly that it isn't real Technical Credit advice. */
-export function hintTitle(mock: boolean, unreadableDependencies = 0): string {
-  const title = mock
-    ? '$(beaker) Mock suggestion (not real TC advice)'
-    : '$(lightbulb) TC suggestion available';
+/**
+ * A hint's title; a mock one says plainly that it isn't real Technical Credit advice. Card 25: it
+ * always names the mode of the analysis behind it, so the engineer sees it before previewing.
+ */
+export function hintTitle(
+  mock: boolean,
+  mode: AnalysisMode,
+  unreadableDependencies = 0,
+): string {
+  const title = `${
+    mock
+      ? '$(beaker) Mock suggestion (not real TC advice)'
+      : '$(lightbulb) TC suggestion available'
+  } · ${hintLabel(mode)}`;
   // Card 21 (FR-025): a count only, so the hint stays metadata-only, as the logs do.
   return unreadableDependencies > 0
     ? `${title} · context incomplete: ${unreadableDependencies} imported ${unreadableDependencies === 1 ? 'file' : 'files'} couldn't be read`
