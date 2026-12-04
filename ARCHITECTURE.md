@@ -1120,6 +1120,16 @@ Unchanged: the cache key and format version, the detector and context versions, 
 
 Card 23's speed test (SC-007, median under 1 ms) failed once in a full run under load and passes alone; it is unchanged by this card.
 
+**Extension Host check (F5)**, 2026-12-03, mock mode, `src/test` as the workspace, starting from "Current file only". The engineer reported every step of quickstart §3 passing, with no log lines recorded:
+
+- `background/fixtures/onehop/app/OrderService.java` (A) first showed `· single-file` in its hint and `mode: 'single-file',` as the preview's last field;
+- switching to "Current file and its direct imports" kept the hint and started nothing;
+- an edit to A gave `· multi-file` and `mode: 'multi-file',`, and an accepted comment kept its marker;
+- `background/fixtures/e2e/MultiType.java`, which imports only `java.util`, showed `· single-file (no usable imports)`;
+- the manual command's comments ended with `mode: 'single-file',` under the default applicability.
+
+Step 6 (`pending (selection gone)`) depends on when the switch lands; the offline `selectionGone.test.ts` proves the guard. The fixtures were restored with `git restore src/test`.
+
 ## Live integration outline
 
 Written on card 10. **None of this is built in Sprint 1.** **Card 17 (proposed)** builds the delivery and the stale-result guard below; see [Background suggestions (card 17)](#background-suggestions-card-17). It records how background findings will reach users, and what must be true before a live detector replaces the mock.
