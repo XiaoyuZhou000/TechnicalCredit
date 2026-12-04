@@ -13,6 +13,7 @@ import type {
   MftcApplicability,
 } from '@/context/dependencyContext/types';
 import { extractSummary } from '@/context/javaParser';
+import { fileUri } from '@/test/background/memoryWorkspace';
 import { initParser } from '@/test/context/parserSetup';
 import {
   ORDER,
@@ -73,7 +74,7 @@ describe('manual analysis context (US5)', () => {
           { scope, applicability },
           deps(ws, calls),
         ),
-      ).toBeUndefined();
+      ).toEqual({ mode: 'single-file' });
       expect(calls).toEqual([]);
       expect(ws.readCount(ORDER) + ws.readCount(REPOSITORY)).toBe(0);
     },
@@ -101,8 +102,11 @@ describe('manual analysis context (US5)', () => {
       deps(ws, []),
       new AbortController().signal,
     );
-    expect(manual).toEqual(background);
-    expect(manual?.summaries.map((s) => s.uri)).toEqual([ORDER, REPOSITORY]);
+    expect(manual).toEqual({ dependencies: background, mode: 'multi-file' });
+    expect(manual.dependencies?.summaries.map((s) => s.uri)).toEqual([
+      ORDER,
+      REPOSITORY,
+    ]);
   });
 
   it('keeps each switch’s effect when the other changes (US5.3)', async () => {
@@ -114,8 +118,55 @@ describe('manual analysis context (US5)', () => {
         deps(ws, []),
       );
     // Applicability alone never adds context; scope alone never reaches the manual path.
-    expect(await run('currentFile', 'backgroundAndManual')).toBeUndefined();
-    expect(await run('oneHopImports', 'backgroundOnly')).toBeUndefined();
-    expect(await run('oneHopImports', 'backgroundAndManual')).toBeDefined();
+    expect(await run('currentFile', 'backgroundAndManual')).toEqual({
+      mode: 'single-file',
+    });
+    expect(await run('oneHopImports', 'backgroundOnly')).toEqual({
+      mode: 'single-file',
+    });
+    expect(
+      (await run('oneHopImports', 'backgroundAndManual')).dependencies,
+    ).toBeDefined();
+  });
+});
+
+describe('the mode the manual comments record (card 25 US4)', () => {
+  const BOTH = {
+    scope: 'oneHopImports',
+    applicability: 'backgroundAndManual',
+  } as const;
+
+  /** A file whose only import is `importLine`, indexed as an open file. */
+  async function only(importLine: string) {
+    const uri = fileUri('app/Only.java');
+    const content = `package app;\n\n${importLine}\n\npublic class Only {}\n`;
+    const ws = await oneHopWorkspace({ [uri]: content });
+    await ws.open(uri, content);
+    return { ws, target: { fileUri: uri, content } };
+  }
+
+  it('is single-file (no usable imports) when no import resolves to a workspace file', async () => {
+    const { ws, target: t } = await only('import java.util.List;');
+    expect(await manualDependencyContext(t, BOTH, deps(ws, []))).toEqual({
+      mode: 'single-file-no-imports',
+    });
+  });
+
+  it('is single-file (no usable imports) when every selected file has syntax errors', async () => {
+    const { ws, target: t } = await only('import broken.Broken;');
+    expect(await manualDependencyContext(t, BOTH, deps(ws, []))).toEqual({
+      mode: 'single-file-no-imports',
+    });
+  });
+
+  it('is multi-file when a context was kept', async () => {
+    const ws = await oneHopWorkspace();
+    const manual = await manualDependencyContext(
+      target(ws),
+      BOTH,
+      deps(ws, []),
+    );
+    expect(manual.mode).toBe('multi-file');
+    expect(manual.dependencies).toBeDefined();
   });
 });
