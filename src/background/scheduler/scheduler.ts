@@ -1918,7 +1918,30 @@ export class Scheduler implements SnapshotSink {
       state.open &&
       state.latestHash === active.contentHash &&
       this.detector.version === active.detectorVersion &&
-      !this.dependenciesMoved(state, active)
+      !this.dependenciesMoved(state, active) &&
+      !this.selectionGone(state, active)
+    );
+  }
+
+  /**
+   * Card 25 (constitution XIV): the run carried a selection and the same content now gives none:
+   * the scope switched to current file only, or every selected import stopped resolving. Sending
+   * the old selection would pay for an analysis no longer asked for. A selection missing only
+   * because the index is behind for this content isn't gone: that case stays MFTC-23's.
+   * `dependenciesMoved` keeps comparing by content alone here, for card 22's tab switches.
+   */
+  private selectionGone(state: FileState, active: ActiveRequest): boolean {
+    if (active.dependencies === undefined || this.selectContext === undefined) {
+      return false;
+    }
+    const subject = {
+      workspaceId: state.workspaceId,
+      fileUri: state.fileUri,
+      contentHash: active.contentHash,
+    };
+    return (
+      this.selectContext(subject, 'protect') === undefined &&
+      this.contextStatus?.(subject) !== 'index-behind'
     );
   }
 
@@ -1947,9 +1970,13 @@ export class Scheduler implements SnapshotSink {
         dependencyChange: true as const,
       }),
     };
+    const gone =
+      state.latestHash === active.contentHash &&
+      this.selectionGone(state, active);
     if (
       state.latestHash === active.contentHash &&
-      !this.dependenciesMoved(state, active)
+      !this.dependenciesMoved(state, active) &&
+      !gone
     ) {
       this.line(`inputs changed; left for the index ${this.suffix(item)}`);
       return;
@@ -1958,7 +1985,10 @@ export class Scheduler implements SnapshotSink {
     if (item.dependencyChange === true) {
       this.dependencyCounts.queued++;
     }
-    this.line(`pending (inputs changed) ${this.suffix(item)}`);
+    // Card 25: the cause, so the log tells a selection that went from one that moved.
+    this.line(
+      `pending (${gone ? 'selection gone' : 'inputs changed'}) ${this.suffix(item)}`,
+    );
   }
 
   private async settle(
