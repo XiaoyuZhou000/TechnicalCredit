@@ -1,6 +1,7 @@
 import type { DetectorFinding } from '@/background/detector/detector';
 import type { DeliveredResult } from '@/background/scheduler/scheduler';
 import type { TypeIdentity } from '@/background/suggestions/typeKeys';
+import type { AnalysisMode } from '@/comment/analysisMode';
 import type { AnalysisScope } from '@/context/dependencyContext/types';
 
 /** For each finding line, an identity for that type's own code; see `typeKeys.ts`. */
@@ -35,6 +36,8 @@ export interface Suggestion {
   };
   /** Card 21: imported files its one-hop context couldn't read, for the hint's note. */
   readonly unreadableDependencies?: number;
+  /** Card 25: the analysis that produced it, for the hint title and the inserted comment. */
+  readonly mode: AnalysisMode;
 }
 
 interface StoredResult {
@@ -48,6 +51,8 @@ interface StoredResult {
   readonly unreadableDependencies: number;
   /** Card 23: the analysis fingerprint of a result with context; absent on the single-file path. */
   readonly fingerprint?: string;
+  /** Card 25: as delivered; never worked out again from settings. */
+  readonly mode: AnalysisMode;
 }
 
 const noKeys: TypeKeys = () => Promise.resolve(new Map());
@@ -129,6 +134,7 @@ export class SuggestionStore {
       typeKeys: keys,
       withContext: delivery.withContext === true,
       unreadableDependencies: delivery.unreadableDependencies ?? 0,
+      mode: delivery.mode,
       ...(delivery.fingerprint !== undefined && {
         fingerprint: delivery.fingerprint,
       }),
@@ -197,6 +203,7 @@ export class SuggestionStore {
           ...(stored.unreadableDependencies > 0 && {
             unreadableDependencies: stored.unreadableDependencies,
           }),
+          mode: stored.mode,
         });
       });
   }
