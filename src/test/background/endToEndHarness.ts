@@ -509,14 +509,20 @@ export function startE2E(options: E2EOptions = {}, carried: Carried = {}) {
             }
             await deleteFile(from);
             await createFile(to, text);
+            if (wasOpen === undefined) {
+              return undefined;
+            }
             const root = rootOf(to);
-            return wasOpen === undefined
-              ? undefined
-              : openDoc(to.slice(root.length + 1), text, root);
+            const reopened = openDoc(to.slice(root.length + 1), text, root);
+            // The index learns of the open asynchronously; it lists open importers only.
+            await index.settled();
+            return reopened;
           },
           unreadable(uri: string): void {
             disk.unreadable.add(uri);
           },
+          /** What one-hop context reads: an open document's text, else the disk's. Counted. */
+          readText,
           /** How many times one-hop context read this URI. */
           readCount: (uri: string): number => contextReads.get(uri) ?? 0,
           setScope(next: AnalysisScope): void {
