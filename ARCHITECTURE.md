@@ -1165,7 +1165,7 @@ Which tests use it, and what each adds:
 | Manual path under both applicability values                                             | E2E-98 (`backgroundOnly`: no context; `backgroundAndManual`: the same section as the background's; scheduler, cache, usage record and calls untouched)                                                                                                                                                      | new           |
 | Accepted text kept; no chain in A's importers                                           | E2E-99 (A's text unchanged after B changes; opening an importer of A adds exactly its own 1 start)                                                                                                                                                                                                          | new           |
 | AC-1: deterministic, no API key                                                         | `npm test` with no key; `offlineGuard.test.ts`; ten consecutive identical runs (below)                                                                                                                                                                                                                      | new, existing |
-| AC-2: demo: open A, a finding informed by B, edit B, the old hint stale, a new A result | Mock demo record in `measurements/mftc-24-live-one-hop.md`; offline equivalents E2E-50, E2E-70 and E2E-80                                                                                                                                                                                                   | pending       |
+| AC-2: demo: open A, a finding informed by B, edit B, the old hint stale, a new A result | Mock demo in the Extension Host, passed 2026-12-04 (`measurements/mftc-24-live-one-hop.md`); offline equivalents E2E-50, E2E-70 and E2E-80                                                                                                                                                                  | new           |
 | AC-3: exact call counts, B context only                                                 | the counts in this table; "B is context" above                                                                                                                                                                                                                                                              | new           |
 | Clarification Q1: one approved real-mode run                                            | `liveOneHop.test.ts`: 16 requests, 8 per step, both with the section; budgets 15 and 25 refused; a missing key sends 0; a 429 stops at 1. The run passed on 2026-12-04: 16 of 16 requests, the section sent in both steps, fingerprints `24cb9fcd` then `3d1835b4` (`measurements/mftc-24-live-one-hop.md`) | new           |
 
@@ -1173,7 +1173,7 @@ Which tests use it, and what each adds:
 
 **Mock demo and real-mode run.** Both are recorded in `measurements/mftc-24-live-one-hop.md`, apart from the offline verdict, and both need a person:
 
-- the demo runs in the Extension Host;
+- the demo runs in the Extension Host. It passed on 2026-12-04;
 - the real-mode run happens only after the person paying approves it and its budget. It was approved at 16 and passed on 2026-12-04.
 
 **Known limitations and follow-ups**

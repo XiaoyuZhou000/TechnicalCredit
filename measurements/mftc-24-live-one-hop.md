@@ -4,7 +4,7 @@
 reported apart from it:
 
 - the real-mode run **passed** (2026-12-04 UTC): 16 of an approved 16 requests;
-- the mock demo is **pending**: it needs the Extension Host.
+- the mock demo **passed** (2026-12-04), in the Extension Host.
 
 This file holds metadata only: counts, kinds, booleans, hash prefixes and test names. It holds no
 source text, summaries, prompts or findings.
@@ -32,11 +32,21 @@ annotation or other edit, and no Claude call with it as the target. Most of them
 
 ## Mock demo
 
-Pending. The steps are in `specs/019-one-hop-e2e-tests/quickstart.md` §4, run over
-`src/test/background/fixtures/onehop/` with no scratch files, and the fixtures are restored after.
-To be recorded here for each step: the hint state seen, the metadata-only output lines (URIs, hash
-prefixes, triggers, outcomes), and the final `git status --short
-src/test/background/fixtures/onehop` printing nothing.
+**Passed**, 2026-12-04, on `f62eb81`, in mock mode with "Current file and its direct imports",
+over `src/test/background/fixtures/onehop/` and no scratch files. The steps are
+`specs/019-one-hop-e2e-tests/quickstart.md` §4:
+
+1. Settings: the mock detector and one-hop scope.
+2. F5, then the fixture folder and the **Technical Credit** output channel opened.
+3. `app/OrderService.java` (A) opened: after the quiet period, a mock hint on each of its types.
+4. `lineCount` renamed in `domain/Order.java` (B), unsaved: A's hints disappeared at once.
+5. After A's quiet period and cooldown, A's new mock hints appeared.
+6. The rename undone: `git status --short src/test/background/fixtures/onehop` printed nothing.
+
+The tester reported every step behaving as written. The output channel's lines weren't captured,
+so this record holds no log lines; the offline equivalents are E2E-50 (open A), E2E-70 and E2E-80
+(B changes, A's old hints never shown, a new result for A). The demo shows the flow; it proves no
+timing or count (constitution XVI).
 
 ## Live run
 
