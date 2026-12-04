@@ -117,6 +117,7 @@ function contextDelivery(
     source: 'detector',
     withContext: true,
     fingerprint: FP1,
+    mode: 'multi-file',
     ...overrides,
   };
 }

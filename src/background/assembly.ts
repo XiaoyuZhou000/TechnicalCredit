@@ -283,6 +283,20 @@ export function assembleBackground(deps: BackgroundDeps): BackgroundAssembly {
         }
         return selection;
       },
+      // Card 25: names a single-file result's mode, and tells the pre-request check a selection
+      // that is gone from one the index hasn't caught up with. Metadata only; logs nothing.
+      contextStatus: (snapshot) => {
+        const { report } = selectDependencies(
+          snapshot,
+          context.scope(),
+          context.index,
+          limits,
+        );
+        if (report === undefined) {
+          return 'off';
+        }
+        return report.indexBehind ? 'index-behind' : 'on';
+      },
     }),
   });
   // Card 22 (constitution XIII): the index reports and the scheduler decides, under one-hop

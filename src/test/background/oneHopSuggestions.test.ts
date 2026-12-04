@@ -35,6 +35,7 @@ function delivery(withContext: boolean): DeliveredResult {
     detectorVersion: VERSION,
     findings: [FINDING],
     source: 'detector',
+    mode: withContext ? 'multi-file' : 'single-file',
     ...(withContext && { withContext: true as const }),
   };
 }

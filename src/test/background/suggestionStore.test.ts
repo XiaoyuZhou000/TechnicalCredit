@@ -47,6 +47,7 @@ function delivery(overrides: Partial<DeliveredResult> = {}): DeliveredResult {
     detectorVersion: VERSION,
     findings: [finding(2), finding(2, 'abstraction'), finding(9)],
     source: 'detector',
+    mode: 'single-file',
     ...overrides,
   };
 }

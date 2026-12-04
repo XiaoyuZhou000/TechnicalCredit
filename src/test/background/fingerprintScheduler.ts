@@ -9,6 +9,7 @@ import {
 import type { FileSnapshot } from '@/background/events/fileEvents';
 import {
   Scheduler,
+  type ContextStatus,
   type DeliveredResult,
   type SchedulerOptions,
   type SettledRequest,
@@ -216,6 +217,11 @@ export function harness(
     readonly admission?: SchedulerOptions['admission'];
     /** Card 23: also hears every delivery, e.g. a real suggestion store. */
     readonly onDelivery?: (delivery: DeliveredResult) => void;
+    /** Card 25: whether one-hop context applies now; absent keeps every earlier suite as it was. */
+    readonly contextStatus?: (
+      fileUri: string,
+      contentHash: string,
+    ) => ContextStatus;
   } = {},
 ): Harness {
   const detector = new ScriptedDetector();
@@ -225,6 +231,7 @@ export function harness(
   const events: SettledRequest[] = [];
   const deliveries: DeliveredResult[] = [];
   const protectCalls: string[] = [];
+  const { contextStatus } = options;
   const scheduler = new Scheduler({
     inner: { submit: () => {}, closed: () => {} },
     detector,
@@ -255,6 +262,10 @@ export function harness(
     ...(options.admission === undefined
       ? {}
       : { admission: options.admission }),
+    ...(contextStatus !== undefined && {
+      contextStatus: (snapshot: { fileUri: string; contentHash: string }) =>
+        contextStatus(snapshot.fileUri, snapshot.contentHash),
+    }),
   });
   return {
     scheduler,
