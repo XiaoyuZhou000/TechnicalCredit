@@ -1,0 +1,33 @@
+{
+  "date": "2026-12-04T08:22:15.289Z",
+  "commit": "f765bdb",
+  "credential": "present",
+  "budget": 16,
+  "steps": [
+    {
+      "name": "first-analysis",
+      "outcome": "done 1 findings",
+      "requests": 8,
+      "dependencies": {
+        "count": 1,
+        "chars": 94
+      },
+      "contextSent": true,
+      "namesImportedType": false,
+      "fingerprintPrefix": "24cb9fcd"
+    },
+    {
+      "name": "after-b-change",
+      "outcome": "done 1 findings",
+      "requests": 8,
+      "dependencies": {
+        "count": 1,
+        "chars": 100
+      },
+      "contextSent": true,
+      "namesImportedType": false,
+      "fingerprintPrefix": "3d1835b4"
+    }
+  ],
+  "requests": 16
+}
