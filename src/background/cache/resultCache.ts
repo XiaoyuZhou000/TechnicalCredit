@@ -62,6 +62,11 @@ export interface CachedEntry {
   readonly contentHash: string;
   readonly storedAt: number;
   readonly output: DetectorOutput;
+  /**
+   * Card 25: how many imported files the result's context summarised. Absent for a result
+   * without context, for an entry stored before card 25, and for a stored count that isn't valid.
+   */
+  readonly summarised?: number;
 }
 
 export type CacheLookup =
@@ -151,6 +156,8 @@ interface StoredEntry {
   readonly storedAt: number;
   readonly lastUse: number;
   readonly output: DetectorOutput;
+  /** Card 25: see `CachedEntry.summarised`. Additive, so `CACHE_FORMAT` is unchanged. */
+  readonly summarised?: number;
 }
 
 /**
@@ -287,6 +294,13 @@ function parseOutput(
   };
 }
 
+/** Card 25: a count that isn't valid is dropped, never a reason to reject the entry. */
+function parseSummarised(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
 function isUse(value: unknown): value is number {
   return Number.isSafeInteger(value) && typeof value === 'number' && value >= 1;
 }
@@ -332,7 +346,14 @@ function parseScope(
     ) {
       return undefined;
     }
-    entries.push({ contentHash, storedAt, lastUse, output });
+    const summarised = parseSummarised(raw.summarised);
+    entries.push({
+      contentHash,
+      storedAt,
+      lastUse,
+      output,
+      ...(summarised !== undefined && { summarised }),
+    });
   }
   return { format: CACHE_FORMAT, uses, entries };
 }
@@ -537,6 +558,9 @@ export class ResultCache {
         contentHash: entry.contentHash,
         storedAt: entry.storedAt,
         output: entry.output,
+        ...(entry.summarised !== undefined && {
+          summarised: entry.summarised,
+        }),
       },
     };
   }
@@ -602,6 +626,9 @@ export class ResultCache {
       storedAt: this.now(),
       lastUse: uses,
       output: result.output,
+      ...(result.output.context !== undefined && {
+        summarised: result.output.context.summarised.length,
+      }),
     };
 
     let entries: readonly StoredEntry[];
