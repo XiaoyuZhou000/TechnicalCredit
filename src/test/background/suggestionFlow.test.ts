@@ -294,7 +294,7 @@ describe('previewing a suggestion through the labeling flow (card 17)', () => {
       'previewed',
     );
     expect(sink.previews).toEqual([
-      { line: 6, texts: [formatTCComment(findingAt(6).result, '  ')] },
+      { line: 6, texts: [formatTCComment(findingAt(6).result, '  ', 'single-file')] },
     ]);
   });
 
@@ -316,7 +316,7 @@ describe('previewing a suggestion through the labeling flow (card 17)', () => {
     await presenter.preview(target(SOURCE), 2, sink);
     expect(sink.previews[0].texts).toEqual([
       `${MOCK_SUGGESTION_COMMENT}
-${formatTCComment(findingAt(2).result, '')}`,
+${formatTCComment(findingAt(2).result, '', 'single-file')}`,
     ]);
   });
 

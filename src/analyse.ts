@@ -96,8 +96,10 @@ export async function analyseForTC(
       }
 
       try {
+        // Card 25: interim until the manual provider reports its own mode (tasks T034).
+        const mode = dependencies === undefined ? 'single-file' : 'multi-file';
         const comments = outcome.findings.map((r) =>
-          formatTCComment(r, context.insertIndent),
+          formatTCComment(r, context.insertIndent, mode),
         );
         await controller.previewAll(editor, comments, context.insertLine);
       } catch (e) {

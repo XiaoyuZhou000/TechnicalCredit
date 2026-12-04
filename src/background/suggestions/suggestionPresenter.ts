@@ -85,7 +85,7 @@ export class SuggestionPresenter {
     const indent = /^\s*/.exec(target.lineText(line))?.[0] ?? '';
     // A mock comment's first line marks it, and Dismiss removes that line with the rest.
     const texts = suggestion.findings.map((finding) => {
-      const comment = formatTCComment(finding.result, indent);
+      const comment = formatTCComment(finding.result, indent, suggestion.mode);
       return suggestion.mock
         ? `${indent}${MOCK_SUGGESTION_COMMENT}\n${comment}`
         : comment;

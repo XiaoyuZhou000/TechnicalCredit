@@ -1,3 +1,5 @@
+import { type AnalysisMode, markerLabel } from '@/comment/analysisMode';
+
 import { TCResult } from './tcResult';
 
 /** Maximum rendered width of a single line before its text is soft-wrapped. */
@@ -39,15 +41,21 @@ export const MOCK_SUGGESTION_COMMENT =
 
 /**
  * Renders a TC result as a `@TechnicalCredit({ … })` annotation, indented to
- * align with the analysed code.
+ * align with the analysed code. Card 25: `mode` is required, so no caller can
+ * drop the marker; it goes last, inside the block type identities ignore.
  */
-export function formatTCComment(result: TCResult, indent: string): string {
+export function formatTCComment(
+  result: TCResult,
+  indent: string,
+  mode: AnalysisMode,
+): string {
   const fields = [
     `benefit: ${quote(result.benefit)},`,
     `category: ${quote(result.category)},`,
     `conditions: ${quote(result.conditions)},`,
     `signals: [${result.signals.map(quote).join(', ')}],`,
     ...(result.adr ? [`adr: ${quote(result.adr)},`] : []),
+    `mode: ${quote(markerLabel(mode))},`,
   ];
   const body = fields.map((line) => wrapLine(line, indent)).join('\n');
   return `${indent}@TechnicalCredit({\n${body}\n${indent}})`;

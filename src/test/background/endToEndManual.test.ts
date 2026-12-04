@@ -86,7 +86,7 @@ describe('end to end: the manual path is unchanged (card 18 US5)', () => {
     ]);
     const [preview] = manual.controller.previews;
     expect(preview.texts).toEqual(
-      suggestion?.findings.map((f) => formatTCComment(f.result, '')),
+      suggestion?.findings.map((f) => formatTCComment(f.result, '', 'single-file')),
     );
     background.shutdown();
   });

@@ -64,6 +64,7 @@ describe('typeKeysFor', () => {
         not_tc_reason: null,
       },
       '',
+      'single-file-no-imports',
     );
     const before = await typeKeysFor(SOURCE, 'A.java');
     const inserted = annotation.split('\n').length + 1;
@@ -89,6 +90,7 @@ describe('typeKeysFor', () => {
         not_tc_reason: null,
       },
       '  ',
+      'multi-file',
     );
     const nested = SOURCE.replace(
       '  static class Inner {}',
