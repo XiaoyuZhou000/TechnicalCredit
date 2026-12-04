@@ -46,12 +46,15 @@ export function noImports(): Files {
 export const SHAPES_PATH = 'app/Shapes.java';
 export const SHAPES_B = fileUri('domain/Ledger.java');
 
-/** One resolvable import beside one of each kind that must add no summary. */
+/**
+ * One resolvable import beside one of each kind that must add no summary. `domain.Missing` is
+ * unresolved, not external, because its package is declared in the workspace.
+ */
 export function shapes(): Files {
   return {
     [fileUri(SHAPES_PATH)]: target('app', 'Shapes', [
       'domain.Ledger',
-      'nowhere.Missing',
+      'domain.Missing',
       'domain.*',
       'static domain.Ledger.ZERO',
       'java.util.List',
