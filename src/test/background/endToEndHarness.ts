@@ -664,7 +664,7 @@ export function startE2E(options: E2EOptions = {}, carried: Carried = {}) {
     ) {
       if (hop !== undefined) {
         throw new Error(
-          'restart: a one-hop session restarts with hop.restart()',
+          'restart: a one-hop session restarts with restartOneHop()',
         );
       }
       events.stop();

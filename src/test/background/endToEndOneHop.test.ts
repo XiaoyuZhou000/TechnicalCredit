@@ -19,16 +19,23 @@ import {
   CROSS_ROOT_B,
   CROSS_ROOT_PATH,
   crossRoot,
+  DEPENDENCY_SECTION,
   mainWorkspace,
   MANY_NAMES,
   MANY_PATH,
   manyImports,
   NO_IMPORTS_PATH,
   noImports,
+  PARTIAL,
+  promptsFor,
+  renamedOrder,
+  sectionOf,
   SERVICE_PATH,
   SHAPES_B,
   SHAPES_PATH,
   shapes,
+  summarised,
+  typeLines,
 } from '@/test/background/oneHopE2EFixtures';
 import {
   AUDIT,
@@ -53,48 +60,13 @@ jest.mock('@/utils/claude', () => {
 const QUIET = DEFAULT_QUIET_MS;
 const COOL = DEFAULT_COOLDOWN_MS;
 const CATEGORIES = HEURISTIC_CATEGORIES.length;
-const DEPENDENCY_SECTION = 'Dependency context (read-only;';
-const PARTIAL =
-  'This context is partial: the construct may depend on code not shown here.';
-
 /** Every type the real detector analyses gets one abstraction finding. */
 const ABSTRACTION = { abstraction: answer(candidate('abstraction')) };
-
-/** 0-based lines declaring a top-level type. */
-function typeLines(text: string): number[] {
-  return text
-    .split(/\r?\n/)
-    .flatMap((line, n) =>
-      /^(public )?(abstract )?(class|interface|enum) /.test(line) ? [n] : [],
-    );
-}
 
 /** Runs past the quiet period and lets the analysis and its delivery settle. */
 async function analyse(e2e: OneHopE2E): Promise<void> {
   await e2e.tick(QUIET);
   await flush(50);
-}
-
-/** The heuristic prompts sent with `uri` as their target, in call order. */
-function promptsFor(e2e: OneHopE2E, uri: string): string[] {
-  const target = `File: ${uri.replace(/^file:\/\//, '')}\n`;
-  return e2e.claude.calls
-    .filter((call) => call.kind === 'heuristic')
-    .map((call) => call.user)
-    .filter((user) => user.includes(target));
-}
-
-/** The dependency section of a prompt, or `undefined` when it has none. */
-function sectionOf(prompt: string): string | undefined {
-  const at = prompt.indexOf(DEPENDENCY_SECTION);
-  return at < 0 ? undefined : prompt.slice(at);
-}
-
-/** The summaries' paths in a prompt's dependency section, in order. */
-function summarised(prompt: string): string[] {
-  return [...(sectionOf(prompt) ?? '').matchAll(/^File: (.+)$/gm)].map(
-    (match) => match[1],
-  );
 }
 
 async function oneHop(files: Readonly<Record<string, string>>) {
@@ -133,7 +105,7 @@ describe('end to end: the one-hop flow (MFTC-24 US1)', () => {
 
     expect(e2e.analyses()).toBe(1);
     expect(e2e.claude.calls).toHaveLength(2 * CATEGORIES);
-    const prompts = promptsFor(e2e, SERVICE);
+    const prompts = promptsFor(e2e.claude.calls, SERVICE);
     expect(prompts).toHaveLength(2 * CATEGORIES);
     for (const prompt of prompts) {
       expect(summarised(prompt)).toEqual([
@@ -155,7 +127,7 @@ describe('end to end: the one-hop flow (MFTC-24 US1)', () => {
     const doc = e2e.open(SERVICE_PATH);
     await analyse(e2e);
 
-    const prompts = promptsFor(e2e, SERVICE);
+    const prompts = promptsFor(e2e.claude.calls, SERVICE);
     const source = (prompt: string) =>
       prompt.slice(
         prompt.indexOf('Class source:'),
@@ -268,10 +240,14 @@ describe('end to end: only direct, explicit, resolvable imports become context (
     const uri = fileUri(NO_IMPORTS_PATH);
     expect(hop.analyses()).toBe(1);
     expect(single.analyses()).toBe(1);
-    expect(promptsFor(hop, uri)).toHaveLength(CATEGORIES);
-    expect(promptsFor(hop, uri)).toEqual(promptsFor(single, uri));
+    expect(promptsFor(hop.claude.calls, uri)).toHaveLength(CATEGORIES);
+    expect(promptsFor(hop.claude.calls, uri)).toEqual(
+      promptsFor(single.claude.calls, uri),
+    );
     expect(
-      promptsFor(hop, uri).some((p) => p.includes(DEPENDENCY_SECTION)),
+      promptsFor(hop.claude.calls, uri).some((p) =>
+        p.includes(DEPENDENCY_SECTION),
+      ),
     ).toBe(false);
     hop.shutdown();
     single.shutdown();
@@ -295,13 +271,16 @@ describe('end to end: only direct, explicit, resolvable imports become context (
     ]);
     expect(outcomes(fileUri(AMBIGUOUS_PATH))).toEqual(['ambiguous']);
 
-    const [prompt] = promptsFor(e2e, fileUri(SHAPES_PATH));
+    const [prompt] = promptsFor(e2e.claude.calls, fileUri(SHAPES_PATH));
     expect(summarised(prompt)).toEqual(['domain/Ledger.java']);
     expect(prompt).toContain(
       'Omitted: wildcard=1 static=1 external=1 unresolved=1 self=1',
     );
     expect(prompt).toContain(PARTIAL);
-    const [ambiguousPrompt] = promptsFor(e2e, fileUri(AMBIGUOUS_PATH));
+    const [ambiguousPrompt] = promptsFor(
+      e2e.claude.calls,
+      fileUri(AMBIGUOUS_PATH),
+    );
     // With nothing summarised the prompt carries no context at all (card 20, FR-018).
     expect(ambiguousPrompt).not.toContain(DEPENDENCY_SECTION);
     expect(e2e.analyses()).toBe(2);
@@ -321,7 +300,7 @@ describe('end to end: only direct, explicit, resolvable imports become context (
     expect(e2e.hop.readCount(AUDIT)).toBe(0);
     expect(e2e.hop.readCount(ORDER)).toBe(1);
     expect(e2e.hop.readCount(REPOSITORY)).toBe(1);
-    for (const prompt of promptsFor(e2e, SERVICE)) {
+    for (const prompt of promptsFor(e2e.claude.calls, SERVICE)) {
       expect(summarised(prompt)).not.toContain('domain/Audit.java');
     }
     e2e.hop.expectContextOnly([AUDIT], doc);
@@ -334,7 +313,10 @@ describe('end to end: only direct, explicit, resolvable imports become context (
     await analyse(e2e);
 
     expect(e2e.analyses()).toBe(1);
-    const prompts = promptsFor(e2e, fileUri(CROSS_ROOT_PATH, ROOT2));
+    const prompts = promptsFor(
+      e2e.claude.calls,
+      fileUri(CROSS_ROOT_PATH, ROOT2),
+    );
     expect(prompts).toHaveLength(CATEGORIES);
     expect(summarised(prompts[0])).toEqual(['shared/Shared.java']);
     expect(e2e.visible(doc)).toHaveLength(1);
@@ -346,7 +328,7 @@ describe('end to end: only direct, explicit, resolvable imports become context (
     const e2e = await oneHop(mainWorkspace());
     const doc = e2e.open(SERVICE_PATH);
     await analyse(e2e);
-    expect(summarised(promptsFor(e2e, SERVICE)[0])).toContain(
+    expect(summarised(promptsFor(e2e.claude.calls, SERVICE)[0])).toContain(
       'domain/Order.java',
     );
 
@@ -354,7 +336,7 @@ describe('end to end: only direct, explicit, resolvable imports become context (
     await e2e.tick(COOL);
     await analyse(e2e);
     expect(e2e.analyses()).toBe(2);
-    const latest = promptsFor(e2e, SERVICE).slice(-CATEGORIES);
+    const latest = promptsFor(e2e.claude.calls, SERVICE).slice(-CATEGORIES);
     for (const prompt of latest) {
       expect(summarised(prompt)).toEqual(['domain/OrderRepository.java']);
     }
@@ -362,7 +344,7 @@ describe('end to end: only direct, explicit, resolvable imports become context (
     const queued = e2e.assembly.scheduler.dependencyStats().queued;
     await e2e.hop.write(
       ORDER,
-      `${e2e.hop.disk.files.get(ORDER) ?? ''}\n// changed\n`,
+      renamedOrder(e2e.hop.disk.files.get(ORDER) ?? ''),
     );
     await e2e.tick(QUIET + COOL);
     await flush(50);
@@ -378,7 +360,7 @@ describe('end to end: only direct, explicit, resolvable imports become context (
     await analyse(e2e);
 
     const limits = DEFAULT_CONTEXT_LIMITS;
-    const [prompt] = promptsFor(e2e, fileUri(MANY_PATH));
+    const [prompt] = promptsFor(e2e.claude.calls, fileUri(MANY_PATH));
     const paths = summarised(prompt);
     expect(paths.length).toBeLessThanOrEqual(limits.maxFiles);
     const built = e2e.logs

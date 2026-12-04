@@ -118,3 +118,49 @@ export function mutual(): Files {
     [fileUri(MUTUAL_B)]: target('mutual', 'Right', ['mutual.Left']),
   };
 }
+
+/**
+ * Card 20's `Order.java` with its one public method renamed: its summary, and so A's
+ * fingerprint, change. A comment-only edit would change neither.
+ */
+export function renamedOrder(text: string, name = 'totalQuantity'): string {
+  return text.replace('public int lineCount()', `public int ${name}()`);
+}
+
+export const DEPENDENCY_SECTION = 'Dependency context (read-only;';
+export const PARTIAL =
+  'This context is partial: the construct may depend on code not shown here.';
+
+/** 0-based lines declaring a top-level type. */
+export function typeLines(text: string): number[] {
+  return text
+    .split(/\r?\n/)
+    .flatMap((line, n) =>
+      /^(public )?(abstract )?(class|interface|enum) /.test(line) ? [n] : [],
+    );
+}
+
+/** The heuristic prompts sent with `uri` as their target, in call order. */
+export function promptsFor(
+  calls: readonly { readonly kind: string; readonly user: string }[],
+  uri: string,
+): string[] {
+  const target = `File: ${uri.replace(/^file:\/\//, '')}\n`;
+  return calls
+    .filter((call) => call.kind === 'heuristic')
+    .map((call) => call.user)
+    .filter((user) => user.includes(target));
+}
+
+/** The dependency section of a prompt, or `undefined` when it has none. */
+export function sectionOf(prompt: string): string | undefined {
+  const at = prompt.indexOf(DEPENDENCY_SECTION);
+  return at < 0 ? undefined : prompt.slice(at);
+}
+
+/** The summaries' paths in a prompt's dependency section, in order. */
+export function summarised(prompt: string): string[] {
+  return [...(sectionOf(prompt) ?? '').matchAll(/^File: (.+)$/gm)].map(
+    (match) => match[1] ?? '',
+  );
+}
