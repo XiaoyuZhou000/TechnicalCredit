@@ -78,6 +78,29 @@ describe('typeKeysFor', () => {
     expect(after.get(2)).toEqual(before.get(2));
   });
 
+  it.each(['multi-file', 'single-file', 'single-file-no-imports'] as const)(
+    "keeps a type's key whatever mode its annotation records (card 25, %s)",
+    async (mode) => {
+      const result = {
+        is_tc_candidate: true,
+        category: 'modularity' as const,
+        benefit: 'b',
+        conditions: 'c',
+        signals: ['s'],
+        not_tc_reason: null,
+      };
+      const before = await typeKeysFor(SOURCE, 'A.java');
+      const annotation = formatTCComment(result, '', mode);
+      const inserted = annotation.split('\n').length;
+      const after = await typeKeysFor(
+        SOURCE.replace('class B {', `${annotation}\nclass B {`),
+        'A.java',
+      );
+      expect(after.get(8 + inserted)).toEqual(before.get(8));
+      expect(after.get(8 + inserted)?.key.startsWith('type:')).toBe(true);
+    },
+  );
+
   it('ignores a labeling block inside a type, and blank or reindented lines', async () => {
     const before = await typeKeysFor(SOURCE, 'A.java');
     const annotation = formatTCComment(

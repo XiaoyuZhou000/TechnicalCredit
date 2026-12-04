@@ -266,3 +266,73 @@ describe('the marker follows the analysis, not today’s setting (US2)', () => {
     );
   });
 });
+
+describe('everything else about the comment stays as it was (US5)', () => {
+  it.each<[string, AnalysisScope, AnalysisMode]>([
+    ['multi-file', 'oneHopImports', 'multi-file'],
+    ['single-file', 'currentFile', 'single-file'],
+  ])(
+    'Dismiss removes a %s preview whole, marker included (US5.2, FR-006)',
+    async (_, scope, mode) => {
+      const s = await setup({ scope: () => scope });
+      const doc = await s.open(SERVICE_PATH);
+      const before = doc.getText();
+      expectMarker(await previewFirst(s, doc), mode);
+      for (const id of s.e2e.pendingIds(doc)) {
+        s.e2e.dismiss(doc, id);
+      }
+      expect(doc.getText()).toBe(before);
+    },
+  );
+
+  it('Accept keeps every field and the marker (US5.1, FR-006)', async () => {
+    const s = await setup({ scope: () => 'currentFile' });
+    const doc = await s.open(SERVICE_PATH);
+    const comments = await previewFirst(s, doc);
+    for (const id of s.e2e.pendingIds(doc)) {
+      s.e2e.accept(doc, id);
+    }
+    const text = doc.getText();
+    for (const lines of comments) {
+      expect(text).toContain(lines.join('\n'));
+    }
+  });
+
+  it('never offers an accepted finding again after reanalysis: the marker doesn’t make its type look changed (US5.3, FR-008)', async () => {
+    const s = await setup({ mock: true });
+    const doc = await s.open(SERVICE_PATH);
+    const offered = s.e2e.visible(doc).length;
+    expect(offered).toBeGreaterThan(1);
+    const [first] = s.e2e.visible(doc);
+    await s.e2e.click(doc, first?.line ?? 0);
+    for (const id of s.e2e.pendingIds(doc)) {
+      s.e2e.accept(doc, id);
+    }
+    await s.e2e.tick(LONG);
+    await flush(50);
+    expect(s.e2e.started()).toBe(2);
+    // The mock reads the annotated file, finds every type again, and only the others are offered.
+    expect(s.e2e.visible(doc)).toHaveLength(offered - 1);
+  });
+
+  it('leaves an annotation accepted before card 25, with no marker, as it was (US5.4, FR-009)', async () => {
+    const s = await setup({ mock: true });
+    const service = s.ws.files.get(SERVICE) ?? '';
+    const old = [
+      '@TechnicalCredit({',
+      "benefit: 'b',",
+      "category: 'abstraction',",
+      "conditions: 'c',",
+      "signals: ['s'],",
+      '})',
+    ].join('\n');
+    const text = service.replace(
+      'public class OrderService {',
+      `${old}\npublic class OrderService {`,
+    );
+    const doc = await s.open(SERVICE_PATH, text);
+    expect(s.e2e.started()).toBe(1);
+    expect(doc.getText()).toBe(text);
+    expect(doc.lines().some((l) => LABEL_PATTERN.test(l))).toBe(false);
+  });
+});
