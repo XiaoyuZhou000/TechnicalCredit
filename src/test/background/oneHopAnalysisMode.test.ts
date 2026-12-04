@@ -197,3 +197,72 @@ describe('every new comment says how it was produced (US1)', () => {
     expectMarker(comments, 'multi-file');
   });
 });
+
+/** What the cache has answered or been asked: a settings switch must leave it untouched. */
+function cacheActivity(s: Setup) {
+  const { hits, misses, stored } = s.e2e.assembly.cache.stats();
+  return { hits, misses, stored, started: s.e2e.started() };
+}
+
+/** A settings switch, as the composition root reports it. */
+function switchScope(s: Setup, next: AnalysisScope): void {
+  s.setScope(next);
+  s.e2e.assembly.contextChanged();
+}
+
+describe('the marker follows the analysis, not today’s setting (US2)', () => {
+  it('keeps a single-file result single-file after one-hop is switched on, and starts nothing (US2.1, FR-020)', async () => {
+    const s = await setup();
+    switchScope(s, 'currentFile');
+    const doc = await s.open(SERVICE_PATH);
+    expect(firstTitle(s, doc)).toContain('· single-file');
+    const before = cacheActivity(s);
+
+    switchScope(s, 'oneHopImports');
+    await s.e2e.tick(LONG);
+    await flush(50);
+    expect(cacheActivity(s)).toEqual(before);
+    expect(firstTitle(s, doc)).toBe(
+      '$(lightbulb) TC suggestion available · single-file',
+    );
+    expectMarker(await previewFirst(s, doc), 'single-file');
+  });
+
+  it('keeps the multi-file marker when the scope narrows between preview and Accept (US2.2)', async () => {
+    const s = await setup();
+    const doc = await s.open(SERVICE_PATH);
+    const comments = await previewFirst(s, doc);
+    expectMarker(comments, 'multi-file');
+
+    switchScope(s, 'currentFile');
+    for (const id of s.e2e.pendingIds(doc)) {
+      s.e2e.accept(doc, id);
+    }
+    expect(s.e2e.pendingIds(doc)).toEqual([]);
+    const marked = doc.lines().filter((l) => LABEL_PATTERN.test(l));
+    expect(marked).toHaveLength(comments.length);
+    for (const line of marked) {
+      expect(line.trim()).toBe("mode: 'multi-file',");
+    }
+  });
+
+  it('hides a multi-file hint under current-file scope and shows it again, still multi-file, when one-hop returns (US2.3, FR-020)', async () => {
+    const s = await setup();
+    const doc = await s.open(SERVICE_PATH);
+    expect(firstTitle(s, doc)).toContain('· multi-file');
+    const before = cacheActivity(s);
+
+    switchScope(s, 'currentFile');
+    await s.e2e.tick(LONG);
+    await flush(50);
+    expect(s.e2e.visible(doc)).toEqual([]);
+
+    switchScope(s, 'oneHopImports');
+    await s.e2e.tick(LONG);
+    await flush(50);
+    expect(cacheActivity(s)).toEqual(before);
+    expect(firstTitle(s, doc)).toBe(
+      '$(lightbulb) TC suggestion available · multi-file',
+    );
+  });
+});
