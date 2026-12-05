@@ -3,11 +3,23 @@
  * lives for one analysis; nothing here holds a dependency's text (constitution XII).
  */
 
+import type { AnalysisMode } from '@/comment/analysisMode';
+
 /** What the Background Agent analyses: the current file, or it with one hop of imports. */
 export type AnalysisScope = 'currentFile' | 'oneHopImports';
 
 /** Whether the scope also applies to the manual "Analyse for TC" command. */
 export type MftcApplicability = 'backgroundOnly' | 'backgroundAndManual';
+
+/**
+ * Card 25: what the manual command sends, and the mode its comments record. `dependencies` is
+ * exactly what was sent before card 25, so the detector input is unchanged. Here rather than in
+ * `manual.ts`, so the command's imports stay clear of the index (E2E-41).
+ */
+export interface ManualContext {
+  readonly dependencies?: DependencyContext;
+  readonly mode: AnalysisMode;
+}
 
 export interface ProfileSettings {
   readonly scope: AnalysisScope;

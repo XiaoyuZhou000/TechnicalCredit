@@ -35,6 +35,7 @@ function delivery(withContext: boolean): DeliveredResult {
     detectorVersion: VERSION,
     findings: [FINDING],
     source: 'detector',
+    mode: withContext ? 'multi-file' : 'single-file',
     ...(withContext && { withContext: true as const }),
   };
 }
@@ -83,11 +84,12 @@ describe('the unreadable-dependency note (card 21, FR-025)', () => {
     await store.deliver({ ...delivery(true), unreadableDependencies: 2 });
     const [suggestion] = store.suggestionsFor(QUERY);
     expect(suggestion?.unreadableDependencies).toBe(2);
-    expect(hintTitle(false, 2)).toBe(
-      "$(lightbulb) TC suggestion available · context incomplete: 2 imported files couldn't be read",
+    expect(suggestion?.mode).toBe('multi-file');
+    expect(hintTitle(false, 'multi-file', 2)).toBe(
+      "$(lightbulb) TC suggestion available · multi-file · context incomplete: 2 imported files couldn't be read",
     );
-    expect(hintTitle(true, 1)).toBe(
-      "$(beaker) Mock suggestion (not real TC advice) · context incomplete: 1 imported file couldn't be read",
+    expect(hintTitle(true, 'multi-file', 1)).toBe(
+      "$(beaker) Mock suggestion (not real TC advice) · multi-file · context incomplete: 1 imported file couldn't be read",
     );
   });
 
@@ -96,7 +98,11 @@ describe('the unreadable-dependency note (card 21, FR-025)', () => {
     await store.deliver(delivery(true));
     const [suggestion] = store.suggestionsFor(QUERY);
     expect(suggestion?.unreadableDependencies).toBeUndefined();
-    expect(hintTitle(false)).toBe('$(lightbulb) TC suggestion available');
-    expect(hintTitle(false, 0)).toBe('$(lightbulb) TC suggestion available');
+    expect(hintTitle(false, 'multi-file')).toBe(
+      '$(lightbulb) TC suggestion available · multi-file',
+    );
+    expect(hintTitle(false, 'multi-file', 0)).toBe(
+      '$(lightbulb) TC suggestion available · multi-file',
+    );
   });
 });

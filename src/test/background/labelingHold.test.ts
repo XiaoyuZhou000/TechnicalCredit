@@ -137,6 +137,8 @@ describe('result delivery (card 17)', () => {
       detectorVersion: '1',
       findings: findingsAt([0]),
       source: 'detector',
+      // Card 25: no context hook, so the analysis was single-file.
+      mode: 'single-file',
     });
   });
 

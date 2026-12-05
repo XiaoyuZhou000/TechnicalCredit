@@ -9,7 +9,7 @@ import {
   type ImportSource,
 } from '@/context/dependencyContext/select';
 import type {
-  DependencyContext,
+  ManualContext,
   ProfileSettings,
 } from '@/context/dependencyContext/types';
 
@@ -27,12 +27,12 @@ export async function manualDependencyContext(
   target: { readonly fileUri: string; readonly content: string },
   settings: ProfileSettings,
   deps: ManualContextDeps,
-): Promise<DependencyContext | undefined> {
+): Promise<ManualContext> {
   if (
     settings.scope !== 'oneHopImports' ||
     settings.applicability !== 'backgroundAndManual'
   ) {
-    return undefined;
+    return { mode: 'single-file' };
   }
   const { selection, report } = selectDependencies(
     { fileUri: target.fileUri, contentHash: deps.hash(target.content) },
@@ -44,10 +44,10 @@ export async function manualDependencyContext(
     deps.log(describeSelection(target.fileUri, report));
   }
   if (selection === undefined) {
-    return undefined;
+    return { mode: 'single-file-no-imports' };
   }
   // The command offers no cancel, so its build is never aborted.
-  return promptContext(
+  const dependencies = promptContext(
     await buildDependencyContext(
       target.fileUri,
       selection,
@@ -55,4 +55,7 @@ export async function manualDependencyContext(
       new AbortController().signal,
     ),
   );
+  return dependencies === undefined
+    ? { mode: 'single-file-no-imports' }
+    : { dependencies, mode: 'multi-file' };
 }

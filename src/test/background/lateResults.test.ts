@@ -183,6 +183,7 @@ describe('late results never restore obsolete suggestions (US5)', () => {
         source: 'detector',
         withContext: true,
         fingerprint,
+        mode: 'multi-file',
       };
     };
     const older = store.deliver(delivery(B1.fingerprint, 'older'));

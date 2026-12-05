@@ -11,6 +11,8 @@ export interface FakeEditor {
     getText(): string;
     readonly languageId: string;
     readonly fileName: string;
+    /** Card 25: read only when the command is given a dependency provider. */
+    readonly uri: { toString(): string };
   };
   readonly selection: {
     readonly isEmpty: boolean;
@@ -83,7 +85,12 @@ export function fakeEditor(
 ): FakeEditor {
   const position = { line, character };
   return {
-    document: { getText: () => source, languageId: 'java', fileName },
+    document: {
+      getText: () => source,
+      languageId: 'java',
+      fileName,
+      uri: { toString: () => `file://${fileName}` },
+    },
     selection: { isEmpty: true, active: position, anchor: position },
   };
 }

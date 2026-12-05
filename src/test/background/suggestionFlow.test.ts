@@ -294,7 +294,10 @@ describe('previewing a suggestion through the labeling flow (card 17)', () => {
       'previewed',
     );
     expect(sink.previews).toEqual([
-      { line: 6, texts: [formatTCComment(findingAt(6).result, '  ')] },
+      {
+        line: 6,
+        texts: [formatTCComment(findingAt(6).result, '  ', 'single-file')],
+      },
     ]);
   });
 
@@ -310,21 +313,23 @@ describe('previewing a suggestion through the labeling flow (card 17)', () => {
       hash: sha256Hex,
     });
     const [suggestion] = run.store.suggestionsFor(run.read(SOURCE));
-    expect(hintTitle(suggestion.mock)).toContain('not real TC advice');
+    expect(hintTitle(suggestion.mock, suggestion.mode)).toContain(
+      'not real TC advice',
+    );
 
     const sink = recordingSink();
     await presenter.preview(target(SOURCE), 2, sink);
     expect(sink.previews[0].texts).toEqual([
       `${MOCK_SUGGESTION_COMMENT}
-${formatTCComment(findingAt(2).result, '')}`,
+${formatTCComment(findingAt(2).result, '', 'single-file')}`,
     ]);
   });
 
   it('leaves a real suggestion unmarked', async () => {
     const { presenter, store, read } = await analysed();
     const [suggestion] = store.suggestionsFor(read(SOURCE));
-    expect(hintTitle(suggestion.mock)).toBe(
-      '$(lightbulb) TC suggestion available',
+    expect(hintTitle(suggestion.mock, suggestion.mode)).toBe(
+      '$(lightbulb) TC suggestion available · single-file',
     );
     const sink = recordingSink();
     await presenter.preview(target(SOURCE), 2, sink);

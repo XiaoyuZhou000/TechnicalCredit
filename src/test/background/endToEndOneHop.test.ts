@@ -62,6 +62,16 @@ const COOL = DEFAULT_COOLDOWN_MS;
 const CATEGORIES = HEURISTIC_CATEGORIES.length;
 /** Every type the real detector analyses gets one abstraction finding. */
 const ABSTRACTION = { abstraction: answer(candidate('abstraction')) };
+/** Card 25's marker for a result that summarised B: the last field of each inserted comment. */
+const MULTI_FILE_MARKER = "mode: 'multi-file',";
+
+/** The `mode: '…'` lines in a document's annotations. */
+function markers(doc: { lines(): readonly string[] }): string[] {
+  return doc
+    .lines()
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("mode: '"));
+}
 
 /** Runs past the quiet period and lets the analysis and its delivery settle. */
 async function analyse(e2e: OneHopE2E): Promise<void> {
@@ -118,6 +128,11 @@ describe('end to end: the one-hop flow (MFTC-24 US1)', () => {
     expect(e2e.visible(doc).map((s) => s.line)).toEqual(
       typeLines(doc.getText()),
     );
+    // B was summarised, so card 25 records the result as multi-file.
+    expect(e2e.visible(doc).map((s) => s.mode)).toEqual([
+      'multi-file',
+      'multi-file',
+    ]);
     e2e.hop.expectContextOnly([ORDER, REPOSITORY, AUDIT], doc);
     e2e.shutdown();
   });
@@ -173,6 +188,7 @@ describe('end to end: the one-hop flow (MFTC-24 US1)', () => {
     expect(await e2e.click(doc, service)).toBe('previewed');
     const [id] = e2e.pendingIds(doc);
     expect(doc.getText()).toContain('@TechnicalCredit({');
+    expect(markers(doc)).toEqual([MULTI_FILE_MARKER]);
     expect(e2e.visible(doc)).toEqual([]);
     await e2e.tick(COOL * 3);
     expect(e2e.started()).toBe(1);
@@ -186,6 +202,7 @@ describe('end to end: the one-hop flow (MFTC-24 US1)', () => {
     await analyse(e2e);
     expect(e2e.analyses()).toBe(1);
     expect(e2e.visible(doc).map((s) => s.line)).toEqual([audit]);
+    expect(e2e.visible(doc).map((s) => s.mode)).toEqual(['multi-file']);
 
     // Accept keeps the annotation; the real detector then skips the file because the
     // annotation's form isn't valid Java (known issue 37), as E2E-02 asserts.
@@ -193,6 +210,7 @@ describe('end to end: the one-hop flow (MFTC-24 US1)', () => {
     expect(await e2e.click(doc, audit)).toBe('previewed');
     e2e.accept(doc, e2e.pendingIds(doc)[0]);
     expect(doc.getText()).toContain('@TechnicalCredit({');
+    expect(markers(doc)).toEqual([MULTI_FILE_MARKER]);
     await e2e.tick(COOL);
     await analyse(e2e);
     expect(e2e.started()).toBe(before + 1);
@@ -213,6 +231,10 @@ describe('end to end: the one-hop flow (MFTC-24 US1)', () => {
     await analyse(first);
     expect(first.started()).toBe(1);
     expect(first.visible(reopened).map((s) => s.line)).toEqual(lines);
+    expect(first.visible(reopened).map((s) => s.mode)).toEqual([
+      'multi-file',
+      'multi-file',
+    ]);
 
     const second = await restartOneHop(first);
     const restored = second.open(SERVICE_PATH);
@@ -220,6 +242,11 @@ describe('end to end: the one-hop flow (MFTC-24 US1)', () => {
     expect(second.started()).toBe(0);
     expect(second.claude.calls).toEqual([]);
     expect(second.visible(restored).map((s) => s.line)).toEqual(lines);
+    // A hit after a restart reads the mode from the stored summarised count.
+    expect(second.visible(restored).map((s) => s.mode)).toEqual([
+      'multi-file',
+      'multi-file',
+    ]);
     second.hop.expectContextOnly([ORDER, REPOSITORY, AUDIT], restored);
     second.shutdown();
   });

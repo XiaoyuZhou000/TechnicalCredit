@@ -166,14 +166,17 @@ describe('end to end: everything that worked before still works (MFTC-24 US6)', 
           log: () => {},
         },
       );
+      const sent = manual.dependencies;
       if (withContext) {
         // The same bounded section the background sent for the same A and B.
-        expect(manual).toBeDefined();
+        expect(sent).toBeDefined();
         expect(
-          manual === undefined ? undefined : createDependencySection(manual),
+          sent === undefined ? undefined : createDependencySection(sent),
         ).toBe(backgroundSection);
+        expect(manual.mode).toBe('multi-file');
       } else {
-        expect(manual).toBeUndefined();
+        expect(sent).toBeUndefined();
+        expect(manual.mode).toBe('single-file');
       }
       expect(snapshot()).toBe(before);
       e2e.shutdown();

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 
 import { buildContext } from '@/context/buildContext';
-import type { DependencyContext } from '@/context/dependencyContext/types';
+import type { ManualContext } from '@/context/dependencyContext/types';
 import { findAdrs } from '@/context/findAdrs';
 import { formatTCComment } from '@/comment/formatComment';
 import {
@@ -24,14 +24,14 @@ export interface PreviewController {
 }
 
 /**
- * Card 20: the one-hop context for a file's text, or `undefined` for the unchanged single-file
- * input. Returns `undefined` without reading anything unless the user applied one-hop scope to
- * manual analysis too.
+ * Card 20: the one-hop context for a file's text, absent for the unchanged single-file input.
+ * Reads nothing unless the user applied one-hop scope to manual analysis too. Card 25: also the
+ * mode the inserted comments record.
  */
 export type ManualDependencies = (
   fileUri: string,
   content: string,
-) => Promise<DependencyContext | undefined>;
+) => Promise<ManualContext>;
 
 export async function analyseForTC(
   controller: PreviewController,
@@ -57,10 +57,13 @@ export async function analyseForTC(
   const workspaceRoot =
     vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
   const adrs = workspaceRoot ? findAdrs(workspaceRoot) : [];
-  const dependencies = await dependenciesFor?.(
-    editor.document.uri.toString(),
-    editor.document.getText(),
-  );
+  const { dependencies, mode }: ManualContext =
+    dependenciesFor === undefined
+      ? { mode: 'single-file' }
+      : await dependenciesFor(
+          editor.document.uri.toString(),
+          editor.document.getText(),
+        );
 
   await vscode.window.withProgress(
     {
@@ -97,7 +100,7 @@ export async function analyseForTC(
 
       try {
         const comments = outcome.findings.map((r) =>
-          formatTCComment(r, context.insertIndent),
+          formatTCComment(r, context.insertIndent, mode),
         );
         await controller.previewAll(editor, comments, context.insertLine);
       } catch (e) {
