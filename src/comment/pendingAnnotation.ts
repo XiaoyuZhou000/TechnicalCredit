@@ -43,6 +43,11 @@ export class PendingAnnotation
       vscode.workspace.onDidCloseTextDocument((document) =>
         this.closed(document.uri.toString()),
       ),
+      // VS Code drops an editor's decorations when its tab is hidden; without this, a preview
+      // still pending reads as accepted code after a tab switch.
+      vscode.window.onDidChangeVisibleTextEditors(() =>
+        this.refreshDecorations(),
+      ),
     ];
   }
 
