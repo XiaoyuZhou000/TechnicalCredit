@@ -1,21 +1,43 @@
 import * as vscode from 'vscode';
 
 import { buildContext } from '@/context/buildContext';
+import type { ManualContext } from '@/context/dependencyContext/types';
 import { findAdrs } from '@/context/findAdrs';
-import { SYSTEM_PROMPT } from '@/prompts/systemPrompt';
-import { callClaude } from '@/utils/claude';
 import { formatTCComment } from '@/comment/formatComment';
-import { TCResult } from '@/comment/tcResult';
-import { PendingAnnotation } from '@/comment/pendingAnnotation';
-import { createUserPrompt } from '@/prompts/userPrompts';
-import { ADR_SYSTEM_PROMPT, createAdrUserPrompt } from '@/prompts/adrPrompt';
 import {
-  createHeuristicPrompt,
-  HEURISTIC_CATEGORIES,
-} from '@/prompts/heuristics';
+  detectTechnicalCredit,
+  type ClaudeClient,
+} from '@/detection/detectTechnicalCredit';
 
-/** Analyses the active editor selection for Technical Credit patterns and previews an annotation if found. */
-export async function analyseForTC(controller: PendingAnnotation) {
+/**
+ * Analyses the construct at the cursor for Technical Credit and previews an annotation for each
+ * finding. Detection itself is the shared service; this adapter owns the editor, progress,
+ * messages and preview. It deliberately bypasses the background cache and scheduler.
+ */
+/** What the manual command needs from the labeling UI; what the preview returns is unused. */
+export interface PreviewController {
+  previewAll(
+    editor: vscode.TextEditor,
+    texts: string[],
+    insertLine: number,
+  ): Promise<unknown>;
+}
+
+/**
+ * Card 20: the one-hop context for a file's text, absent for the unchanged single-file input.
+ * Reads nothing unless the user applied one-hop scope to manual analysis too. Card 25: also the
+ * mode the inserted comments record.
+ */
+export type ManualDependencies = (
+  fileUri: string,
+  content: string,
+) => Promise<ManualContext>;
+
+export async function analyseForTC(
+  controller: PreviewController,
+  client: ClaudeClient,
+  dependenciesFor?: ManualDependencies,
+) {
   // Check for active editor
   const editor = vscode.window.activeTextEditor;
   if (!editor) {
@@ -35,7 +57,13 @@ export async function analyseForTC(controller: PendingAnnotation) {
   const workspaceRoot =
     vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
   const adrs = workspaceRoot ? findAdrs(workspaceRoot) : [];
-  const userPrompt = createUserPrompt(context);
+  const { dependencies, mode }: ManualContext =
+    dependenciesFor === undefined
+      ? { mode: 'single-file' }
+      : await dependenciesFor(
+          editor.document.uri.toString(),
+          editor.document.getText(),
+        );
 
   await vscode.window.withProgress(
     {
@@ -44,43 +72,37 @@ export async function analyseForTC(controller: PendingAnnotation) {
       cancellable: false,
     },
     async () => {
+      // The command offers no cancel button, so this signal never aborts.
+      const outcome = await detectTechnicalCredit(
+        dependencies === undefined
+          ? { context, adrs }
+          : { context, adrs, dependencies },
+        client,
+        new AbortController().signal,
+      );
+
+      if (!outcome.ok) {
+        const { failure } = outcome;
+        const reason =
+          failure.kind === 'failed'
+            ? failure.message
+            : failure.kind === 'timeout'
+              ? 'a Claude call timed out'
+              : 'cancelled';
+        vscode.window.showErrorMessage(`Analyse for TC failed: ${reason}`);
+        return;
+      }
+
+      if (outcome.findings.length === 0) {
+        vscode.window.showInformationMessage('No TC detected in this class.');
+        return;
+      }
+
       try {
-        const results: TCResult[] = [];
-
-        // Create claude calls for all heuristics
-        await Promise.all(
-          HEURISTIC_CATEGORIES.map(async (heuristic) => {
-            const heuristicPrompt = createHeuristicPrompt(heuristic);
-            const result = await callClaude<TCResult>(
-              SYSTEM_PROMPT + '\n\n' + heuristicPrompt,
-              userPrompt,
-            );
-            results.push(result);
-          }),
+        const comments = outcome.findings.map((r) =>
+          formatTCComment(r, context.insertIndent, mode),
         );
-
-        const candidates = results.filter((r) => r.is_tc_candidate);
-
-        if (candidates.length > 0) {
-          if (adrs.length > 0) {
-            await Promise.all(
-              candidates.map(async (r) => {
-                const match = await callClaude<{ adr: string | null }>(
-                  ADR_SYSTEM_PROMPT,
-                  createAdrUserPrompt(r, adrs),
-                );
-                r.adr = match.adr;
-              }),
-            );
-          }
-
-          const comments = candidates.map((r) =>
-            formatTCComment(r, context.insertIndent),
-          );
-          await controller.previewAll(editor, comments, context.insertLine);
-        } else {
-          vscode.window.showInformationMessage('No TC detected in this class.');
-        }
+        await controller.previewAll(editor, comments, context.insertLine);
       } catch (e) {
         vscode.window.showErrorMessage(`Analyse for TC failed: ${e}`);
       }

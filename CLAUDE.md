@@ -13,12 +13,14 @@ setup instructions. This file covers conventions only.
 - `npm run tsc:check` — type-check only
 - `npm run lint:check` / `npm run lint:fix` — ESLint, zero warnings tolerated
 - `npm run format` / `npm run format:check` — Prettier
-- `npm test` — Jest
+- `npm test` — offline Jest suites; no API key, no network, no cost
+- `npm run test:live` — the live heuristic tests (`src/test/creational/`), billed
 - `npm run opro` — regenerate heuristic prompts via OPRO
 
-`tsc:check`, `lint:check` and `format:check` are fast and free; run them freely to
-verify work. **Do not run `npm test` unless asked** — the live heuristic tests hit
-the real Claude API, so every run is billed and takes minutes.
+`tsc:check`, `lint:check`, `format:check` and `npm test` are free; run them freely to
+verify work. `npm test` excludes the live tests and fails any test that loads the real
+Claude client. **Do not run `npm run test:live` unless asked** — those tests hit the
+real Claude API, so every run is billed and takes minutes.
 
 ## Git workflow
 

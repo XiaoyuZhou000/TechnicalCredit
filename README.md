@@ -1,235 +1,138 @@
 # TechnicalCredit
 
-A VS Code extension that analyses Java code for **Technical Credit** - the positive
-counterpart to technical debt. Where technical _debt_ flags shortcuts that cost you
-later, technical _credit_ identifies strategic design decisions (abstractions,
-modular boundaries, instrumentation, documentation, etc.) that create long-term
-value for a system's evolution.
+TechnicalCredit is a VS Code extension for finding **Technical Credit** in Java:
+design choices that make a system easier to evolve. It analyses a selected
+construct on demand or watches open Java files in the background. Findings
+appear as inline suggestions that you can preview, accept, or dismiss. An
+accepted suggestion inserts a `@TechnicalCredit` comment with its category,
+evidence, and analysis mode.
 
-Select a Java construct (class, interface, method, or field) and run **Analyse for
-TC**. The extension uses Claude to evaluate the selected code against each Technical
-Credit category. If the code exhibits Technical Credit, it suggests a `@TechnicalCredit` annotation
-describing the benefit, the conditions under which it holds, and the signals that justify it.
-No detectable Technical Credit yields no suggestions. When suggestions are produced, you preview
-each one inline and are able to **Accept** or **Dismiss** them individually.
+This is the CS6510 Advanced Software Development project by Dharana, Kinsey,
+Benedikt, and Rowan. It asks whether prompt engineering, structural context,
+and the Anthropic API can reliably detect and annotate Technical Credit. The
+eight categories are abstraction, modularity, API stability, automation,
+compliance readiness, observability, configurability, and reusability.
 
-## Project Context
-
-This is the **TC Annotation Project** for Advanced Software Development, by Dharana,
-Kinsey, Benedikt, and Rowan. The extension is written in **TypeScript** and analyses
-**Java** source code.
-
-### Motivation — why we are doing this
-
-The software development community has long focused on **Technical _Debt_** but rarely
-on **Technical _Credit_**: the good design decisions that quietly create long-term value
-yet remain effectively invisible. These choices are seldom tracked, acknowledged, or
-annotated, so the strategic thinking behind them goes unrecognised. We want to change
-that by building an annotation tool that calls an AI API to detect Technical Credit and
-mark up code blocks with the evidence supporting it. The goal is to make good design
-**visible to engineers in the moment they are actually working in the code**.
-
-### Starting Point — what we are building from
-
-We began with the small body of existing work on Technical Credit, primarily by Ian
-Gorton:
-
-- ["Technical Credit"](https://cacm.acm.org/opinion/technical-credit/) (CACM)
-- ["A Research Agenda for Technical Credit"](https://medium.com/@i.gorton/a-research-agenda-for-technical-credit-giving-software-quality-a-language-e9ad62a0cbf9)
-- [Giving Software Quality a Language](https://dl.acm.org/doi/epdf/10.1145/3690043) (ACM)
-
-Additional references inform specific parts of the work:
-
-- [OPRO: Large Language Models as Optimizers](https://arxiv.org/pdf/2309.03409) — basis
-  for Dharna's prompt-optimization work.
-- [A bot for recognising Technical Debt](https://arxiv.org/abs/2605.29869) — provided by
-  Ian as prior art on automated detection.
-
-From there we built on a blank
-[VS Code extension](https://code.visualstudio.com/api/references/vscode-api#languages),
-the [Anthropic Claude API](https://www.anthropic.com/api), and the project reference
-sheet defining eight Technical Credit detection categories along with their signals,
-pattern-detection tables, and example annotations:
-
-| Categories                                                                                                                   |
-| ---------------------------------------------------------------------------------------------------------------------------- |
-| Abstraction · Modularity · API-Stability · Automation · Compliance-Readiness · Observability · Configurability · Reusability |
-
-### Aims & Research Questions
-
-Our aims for the project are:
-
-- **Detect Technical Credit in Java files** — right-click a chunk of code, choose
-  **Analyse for TC**, and classify whether a TC pattern is present by sending the
-  construct to the AI API.
-- **Turn detections into actionable annotations** — take the AI's detections and
-  surface them as annotations the engineer can **Accept** or **Dismiss**, pre-filled
-  with the category, benefit, conditions, signals, confidence score, and (if reached)
-  an ADR link.
-- **Trace decisions back to ADRs** — work with the partner group to link each
-  annotation to the Architecture Decision Record that motivated the design decision,
-  creating a traceable chain from **design decision → ADR → annotated code chunk**.
-
-**Core research question:** _Can a VS Code extension combining prompt engineering,
-structural heuristics, and the Anthropic API reliably detect and annotate Technical
-Credit in Java source code?_
-
-## Links
-
-- 📄 **Documentation (Overleaf):** https://www.overleaf.com/read/gwfmbbtnpgnt#db500d
-- 🖥️ **Presentation / Demo (Google Slides):** https://docs.google.com/presentation/d/1WZ43UPL2MukiH-vXycmLBrYOlTSiQpsbuTnpMLBEbaI/edit?slide=id.g3e88f8db96b_0_5#slide=id.g3e88f8db96b_0_5
-
-## How It Works
-
-1. **Context building** — When you trigger analysis, a [Tree-sitter](https://tree-sitter.github.io/)
-   Java parser walks the AST from your cursor up to the nearest declaration and
-   extracts structural metrics (fields, methods, imports, nested types).
-2. **Multi-heuristic analysis** — Eight specialised Claude agents run **in parallel**,
-   one per Technical Credit category:
-   _abstraction, modularity, API stability, automation, compliance readiness,
-   configurability, observability,_ and _reusability._
-   Each agent shares a common system prompt defining the TC schema but applies its
-   own category-specific detection rules.
-3. **ADR matching** — If the workspace contains Architecture Decision Records
-   (markdown files under `docs/`), each detected candidate is matched against them
-   in a follow-up Claude call. A clear match links the annotation to that ADR's id
-   (e.g. `ADR-0007`); otherwise no `adr` field is emitted.
-4. **Preview & decide** — Only categories that actually detect Technical Credit
-   produce a candidate; so a construct may yield several annotations, one, or none at all.
-   Any candidates are inserted as dimmed previews with **Accept** / **Dismiss** CodeLenses above.
-   Accepting keeps the annotation; dismissing removes it.
+Project links: [report and documentation](https://www.overleaf.com/read/gwfmbbtnpgnt#db500d)
+and [presentation/demo](https://docs.google.com/presentation/d/1WZ43UPL2MukiH-vXycmLBrYOlTSiQpsbuTnpMLBEbaI/edit?slide=id.g3e88f8db96b_0_5#slide=id.g3e88f8db96b_0_5).
 
 ## Requirements
 
-- [VS Code](https://code.visualstudio.com/) `^1.120.0`
-- [Node.js](https://nodejs.org/) 18+
-- [Anthropic API key](https://console.anthropic.com/) (the extension calls the
-  Claude API at analysis time)
+- VS Code 1.120 or newer.
+- Node.js 20.19+, 22.13+, or 24+ and npm (required by ESLint 10).
+- The [esbuild Problem Matchers extension](https://marketplace.visualstudio.com/items?itemName=connor4312.esbuild-problem-matchers)
+  for the F5 development launch task.
+- An Anthropic API key **only** for manual analysis, enabled real background
+  analysis, or an explicitly selected live test or measurement. Offline tests,
+  builds, and the mock background detector need no key.
 
-## Installation
+## Install and build
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/cielbellerose/TechnicalCredit.git
+git clone https://github.com/XiaoyuZhou000/TechnicalCredit.git
 cd TechnicalCredit
-
-# 2. Install dependencies
-npm install
-
-# 3. Provide your Anthropic API key
-#    Create a .env file in the repository root:
-echo "ANTHROPIC_API_KEY=sk-ant-..." > .env
-
-# 4. Build the extension
+npm ci
 npm run compile
 ```
 
-### Available scripts
+`npm run compile` type-checks, lints, and bundles the extension into `dist/`.
+To use Claude, put `ANTHROPIC_API_KEY=your-key` in a local `.env` file in the
+repository root, or set `ANTHROPIC_API_KEY` in your shell. The `.env` value takes
+precedence. `.env` is ignored by Git; keep the key out of commits and reports.
 
-| Script               | Description                                                  |
-| -------------------- | ------------------------------------------------------------ |
-| `npm run compile`    | Type-check, lint, and bundle with esbuild                    |
-| `npm run watch`      | Watch mode — runs `tsc` and esbuild in parallel              |
-| `npm run package`    | Production build (minified, no sourcemaps)                   |
-| `npm test`           | Run the Jest test suite                                      |
-| `npm run lint:check` | Lint with zero-warning enforcement                           |
-| `npm run lint:fix`   | Auto-fix lint issues                                         |
-| `npm run tsc:check`  | Type-check only                                              |
-| `npm run format`     | Format the codebase with Prettier                            |
-| `npm run opro`       | Run the OPRO script to optimize heuristic detection criteria |
+## Run the extension
 
-## Running the Extension
+1. Open the repository in VS Code. Install the recommended esbuild Problem
+   Matchers extension if prompted.
+2. Press **F5** and choose **Run Extension**. This starts the watch build and
+   opens an **Extension Development Host** window.
+3. In that new window, open a Java file. For manual analysis, put the cursor
+   inside a class, interface, method, or field, then choose **Analyse for TC**
+   from the editor menu. This makes live Claude requests and requires a key.
+4. If suggestions appear, use their CodeLens to **Preview**, **Accept**, or
+   **Dismiss** each one. A construct with no detected credit gets no suggestion.
 
-1. Open the project in VS Code.
-2. Press **F5** (or run the **Run Extension** launch configuration). This builds the
-   extension and opens a new **Extension Development Host** window.
-3. In that window, open a Java file and place your cursor inside a class, interface,
-   method, or field.
-4. Right-click and choose **Analyse for TC** (also available from the editor context
-   menu).
-5. If the analysed code exhibits Technical Credit, review the previewed
-   `@TechnicalCredit` annotation(s) and click **Accept** or **Dismiss** on the
-   CodeLens above each one. If no Technical Credit is detected, no annotation
-   appears.
+The extension also observes open Java files after edits settle. Its default
+`technicalcredit.background.detector` is `mock`, which works offline. Set it to
+`real` in **user settings** to use Claude, then run **Technical Credit: Enable Live
+Background Analysis** in the Command Palette for that workspace. Live background
+analysis is off until enabled; the workspace must be trusted and a key must be
+available. **Disable Live Background Analysis** stops new paid work and cancels
+running real-mode analyses. **Retry Live Background Analysis** rechecks the key
+and usage state after a failure. The status page (**Technical Credit: Show
+Background Status**) and **Technical Credit (Background)** output channel show
+what happened and why work is waiting.
 
-The watch task recompiles automatically as you edit the extension's source.
+Background analysis has a rolling 24-hour limit of 400 analyses and 3,200
+Claude requests, shared across extension windows. It reserves capacity before
+starting; a file with more than three top-level types is skipped in real mode.
+The status page shows the current allowance and any rate-limit or key failure.
 
-## Testing
+To include direct imports as read-only context, set
+`technicalcredit.background.analysisScope` to `oneHopImports` in user settings.
+The default `currentFile` uses only the open file. One-hop mode summarizes at
+most eight directly imported workspace Java files; imported files are context,
+not separate targets or edited outputs. Set
+`technicalcredit.background.mftcApplicability` to `backgroundAndManual` if the
+same context should also apply to **Analyse for TC**; the default is
+`backgroundOnly`. Suggestions and inserted comments record `single-file`,
+`multi-file`, or `single-file (no usable imports)` as appropriate. See
+[ARCHITECTURE.md](ARCHITECTURE.md) for scheduling, caching, stale-result guards,
+and the detailed one-hop rules.
 
-Tests are written with [Jest](https://jestjs.io/) (via `ts-jest`) and live alongside
-the source under `src/test/`. Test files match `src/**/*.test.ts`.
+## Test the system
+
+From the repository root:
 
 ```bash
 npm test
+npm run tsc:check
+npm run lint:check
+npm run format:check
 ```
 
-The suite has two layers:
+`npm test` runs the offline Jest suites, including end-to-end background,
+preview, and one-hop tests. It excludes live heuristic tests and guards against
+loading the real Claude client, so it needs no key or network access. TypeScript,
+lint, and formatting checks are separate; `npm run compile` includes the first
+two plus bundling.
 
-- **Context unit tests** (`buildContextCore.test.ts`) — verify the pure, vscode-free
-  context assembly (e.g. package/import extraction) against the
-  `src/test/mockCode/MockTest.java` fixture. These run offline.
-- **Live heuristic tests** (`priorityHeuristicTests/h1, h2, h4, h5`) — send fixture
-  constructs through the full production path (`buildContextFromSource` →
-  `createUserPrompt` → `callClaude`) via the `support/analyseLive.ts` helper, then
-  assert on the parsed `TCResult` JSON (positive and negative cases per heuristic).
-  These make real Claude API calls, so they **require `ANTHROPIC_API_KEY`** and use a
-  60s per-test timeout.
+`npm run test:live` runs the live heuristic tests under
+`src/test/creational/`. It sends real, billed API requests and needs a valid
+key. Those fixtures currently cover the prototype heuristic; see
+[ARCHITECTURE.md](ARCHITECTURE.md) for known test limitations. The
+`measure:live*` scripts also make billed requests and require explicit
+`TC_LIVE_MEASURE=1` and a bounded `TC_LIVE_BUDGET`; their protocols and previous
+results are documented under [measurements/](measurements/).
 
-Remaining heuristics do not yet have dedicated live fixture coverage.
+## Data and evidence
 
-## Project Structure
+The repository includes the resources needed to reproduce the offline checks:
 
-```
-src/
-├── extension.ts              # Entry point: init parser + register commands
-├── registry.ts               # Wires up commands and CodeLens providers
-├── analyse.ts                # Orchestrator: runs all heuristics in parallel
-├── context/                  # Cursor → AST → construct metrics
-│   ├── buildContext.ts
-│   ├── findAdrs.ts           # Scans docs/ for ADR markdown + tc-* frontmatter
-│   └── javaParser/           # Tree-sitter init + metric extraction
-├── comment/
-│   ├── tcResult.ts           # TCResult interface (model output → comment)
-│   ├── formatComment.ts      # TC JSON → @TechnicalCredit annotation
-│   └── pendingAnnotation.ts  # Preview decorations + Accept/Dismiss CodeLenses
-├── prompts/
-│   ├── systemPrompt.ts       # Shared TC schema / response format
-│   ├── userPrompts.ts        # Builds the user message from context
-│   ├── adrPrompt.ts          # Prompt for matching a candidate to an ADR
-│   └── heuristics/           # 8 category-specific prompts
-├── utils/
-│   └── claude.ts             # Claude API client (model, timeout, JSON prefill)
-└── test/                     # Jest tests + Java fixtures
-```
+| Resource                                                           | How to use it                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`src/test/background/fixtures/`](src/test/background/fixtures/)   | Open Java examples in the Extension Development Host, or run `npm test` for scripted scenarios. `onehop/` contains an open target and direct imports for cross-file checks.                                                            |
+| [`src/test/measurement/fixtures/`](src/test/measurement/fixtures/) | Inputs for the opt-in live measurement scripts; read the related protocol before running a billed measurement.                                                                                                                         |
+| [`measurements/`](measurements/)                                   | Recorded latency, control, and one-hop results. Start with [`ba-15a-latency.md`](measurements/ba-15a-latency.md) and [`mftc-24-live-one-hop.md`](measurements/mftc-24-live-one-hop.md); JSON files hold the accompanying measurements. |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md)                               | Design decisions, verification mapping, and known limitations.                                                                                                                                                                         |
 
-## Next Steps
+Recorded measurements are evidence from their stated runs, not inputs required
+to install or test the extension. The live scripts use an Anthropic account and
+can incur charges. Do not put API credentials or Java source from private
+projects into measurement reports.
 
-### Current Limitations
+## Project layout
 
-- **Java only.** Analysis depends on the Tree-sitter Java grammar; other languages are
-  not yet supported.
-- **ADR matching requires a `docs/` folder.** ADRs are discovered only from markdown
-  files under `docs/` in the first workspace folder; annotations link to an ADR only
-  when one is present and clearly matches.
-- **Requires network access and a valid API key.** Each analysis makes eight live
-  Claude API calls (one per heuristic, 30s timeout each), plus one additional call
-  per detected candidate when ADRs are present. Analysis fails without
-  `ANTHROPIC_API_KEY` set.
-- **No caching or deduplication.** The same construct analyzed twice fires the full
-  set of API calls again and may insert a second annotation. Responses should be
-  cached by file hash and analyzed constructs tracked to prevent re-insertion.
-- **Only 5 of 9 heuristics implemented (H1–H5).** Automation, Compliance-Readiness, Knowledge Preservation
-  and Configurability patterns are not yet detected (in progress).
+| Path                                   | Purpose                                                                            |
+| -------------------------------------- | ---------------------------------------------------------------------------------- |
+| `src/context/`                         | Tree-sitter Java parsing, construct context, and optional direct-import summaries. |
+| `src/detection/` and `src/prompts/`    | Shared detection and category prompts.                                             |
+| `src/comment/`                         | Previews, annotation formatting, and CodeLens actions.                             |
+| `src/background/`                      | File events, scheduling, cache, live usage controls, suggestions, and status.      |
+| `src/test/`                            | Offline tests, live heuristic tests, and Java fixtures.                            |
+| `src/measurement/` and `measurements/` | Opt-in measurement code and recorded evidence.                                     |
 
-### Future Ideas
-
-- **Multi-language support.** Extend Tree-sitter parsing to other languages using the same heuristic logic.
-- **Whole-codebase analysis.** Add a batch crawl layer to walk an entire repository
-  and produce a project-wide TC inventory, rather than one construct at a time.
-- **Heuristic pre-filtering.** Run lightweight heuristics before firing API calls.
-  Only call Claude for categories where a signal is already detected to reduce cost
-  and latency significantly.
-- **Engineer feedback loop.** Every Accept/Dismiss on a suggested annotation is a
-  free human label. Capturing these would build a real prompt tuning dataset.
-- **Cost controls.** Let users select which heuristics to run and set a per-session
-  API call budget to prevent runaway costs on large files.
+Technical Credit is based on [Ian Gorton's article](https://cacm.acm.org/opinion/technical-credit/)
+and the project's eight-category reference sheet. The extension currently
+supports Java only. ADR matching reads Markdown records under a workspace
+`docs/` directory when present.

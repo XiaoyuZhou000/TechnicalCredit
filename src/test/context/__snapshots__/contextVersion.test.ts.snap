@@ -1,0 +1,3 @@
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
+
+exports[`the context version (US5) is pinned (US5.1) 1`] = `"ctx-f49a5a2354fac9a4"`;
