@@ -1,0 +1,86 @@
+{
+  "environment": {
+    "os": "Windows_NT 10.0.19045 x64",
+    "node": "v20.14.0",
+    "model": "claude-sonnet-4-6",
+    "date": "2026-11-29T06:40:26.391Z"
+  },
+  "trace": "recorded-f5",
+  "fixture": "OneA.java",
+  "constructs": 1,
+  "quietMs": 3000,
+  "budget": {
+    "requests": 56
+  },
+  "used": {
+    "requests": 48
+  },
+  "runs": [
+    {
+      "cooldownMs": 10000,
+      "calls": 3,
+      "requests": 24,
+      "inputTokens": 27309,
+      "outputTokens": 6025,
+      "detectorMs": [
+        8522,
+        8119,
+        8517
+      ],
+      "pauses": [
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": 11576
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": 11130
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 11535
+        }
+      ],
+      "served": 3,
+      "medianToCurrentMs": 11535,
+      "worstToCurrentMs": 11576,
+      "incomplete": false
+    },
+    {
+      "cooldownMs": 30000,
+      "calls": 3,
+      "requests": 24,
+      "inputTokens": 27309,
+      "outputTokens": 6239,
+      "detectorMs": [
+        9412,
+        8433,
+        8938
+      ],
+      "pauses": [
+        {
+          "trace": "recorded-f5",
+          "atMs": 0,
+          "toCurrentMs": 12440
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 19065,
+          "toCurrentMs": 31810
+        },
+        {
+          "trace": "recorded-f5",
+          "atMs": 55400,
+          "toCurrentMs": 34427
+        }
+      ],
+      "served": 3,
+      "medianToCurrentMs": 31810,
+      "worstToCurrentMs": 34427,
+      "incomplete": false
+    }
+  ]
+}

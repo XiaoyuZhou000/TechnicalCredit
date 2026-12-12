@@ -26,6 +26,26 @@
       {
         "command": "technicalcredit.dismissTCComment",
         "title": "Technical Credit: Dismiss"
+      },
+      {
+        "command": "technicalcredit.showBackgroundStatus",
+        "title": "Technical Credit: Show Background Status"
+      },
+      {
+        "command": "technicalcredit.enableLiveAnalysis",
+        "title": "Technical Credit: Enable Live Background Analysis"
+      },
+      {
+        "command": "technicalcredit.disableLiveAnalysis",
+        "title": "Technical Credit: Disable Live Background Analysis"
+      },
+      {
+        "command": "technicalcredit.retryLiveAnalysis",
+        "title": "Technical Credit: Retry Live Background Analysis"
+      },
+      {
+        "command": "technicalcredit.previewBackgroundSuggestion",
+        "title": "Technical Credit: Preview Background Suggestion"
       }
     ],
     "menus": {
@@ -44,24 +64,97 @@
         {
           "command": "technicalcredit.dismissTCComment",
           "when": "false"
+        },
+        {
+          "command": "technicalcredit.previewBackgroundSuggestion",
+          "when": "false"
         }
       ]
+    },
+    "configuration": {
+      "title": "Technical Credit",
+      "properties": {
+        "technicalcredit.background.mockDetectorVersion": {
+          "type": "string",
+          "scope": "application",
+          "default": "mock-1",
+          "minLength": 1,
+          "pattern": "^\\S(.*\\S)?$",
+          "patternErrorMessage": "Must not be blank or start or end with whitespace.",
+          "description": "Version reported by the background mock detector. Changing it makes open Java files re-analyse under the new version (testing and demos only)."
+        },
+        "technicalcredit.background.detector": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "mock",
+            "real"
+          ],
+          "enumDescriptions": [
+            "The offline Sprint 1 mock detector. Never calls Claude.",
+            "The real Claude detector, the same detection as \"Analyse for TC\". Makes no Claude call until live background analysis is enabled with usage limits (card 15)."
+          ],
+          "default": "mock",
+          "description": "Which detector background analysis uses. Switching makes open Java files re-analyse under the other detector; results never mix."
+        },
+        "technicalcredit.background.analysisScope": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "currentFile",
+            "oneHopImports"
+          ],
+          "enumItemLabels": [
+            "Current file only",
+            "Current file and its direct imports"
+          ],
+          "enumDescriptions": [
+            "Analyse only the current Java file.",
+            "Analyse the current file, with a short, read-only summary of the workspace files it directly imports as context (at most 8 files). Findings stay in the current file."
+          ],
+          "default": "currentFile",
+          "markdownDescription": "What background analysis looks at. A user setting only: a workspace or folder can't set it. A change applies from the next analysis and starts none by itself. Results that use imports as context aren't cached yet."
+        },
+        "technicalcredit.background.mftcApplicability": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "backgroundOnly",
+            "backgroundAndManual"
+          ],
+          "enumItemLabels": [
+            "Background analysis only",
+            "Background and manual analysis"
+          ],
+          "enumDescriptions": [
+            "Direct imports are used as context in background analysis only; \"Analyse for TC\" is unchanged.",
+            "Direct imports are also used as context by \"Analyse for TC\"."
+          ],
+          "default": "backgroundOnly",
+          "markdownDescription": "Whether the `#technicalcredit.background.analysisScope#` choice also applies to the manual \"Analyse for TC\" command. A user setting only: a workspace or folder can't set it."
+        }
+      }
     }
   },
   "scripts": {
     "vscode:prepublish": "npm run package",
-    "compile": "npm run tsc:check && npm run lint && node esbuild.js",
+    "compile": "npm run tsc:check && npm run lint:check && node esbuild.js",
     "watch": "npm-run-all -p watch:*",
     "watch:esbuild": "node esbuild.js --watch",
     "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
-    "package": "npm run tsc:check && npm run lint && node esbuild.js --production",
+    "package": "npm run tsc:check && npm run lint:check && node esbuild.js --production",
     "test": "jest",
+    "test:live": "jest --config jest.live.config.js",
     "lint:check": "eslint src --max-warnings=0",
     "lint:fix": "eslint src --fix",
     "tsc:check": "tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "opro": "esbuild scripts/opro.ts --bundle --platform=node --external:@anthropic-ai/sdk --external:dotenv --outfile=dist/opro.js && node dist/opro.js"
+    "opro": "esbuild scripts/opro.ts --bundle --platform=node --external:@anthropic-ai/sdk --external:dotenv --outfile=dist/opro.js && node dist/opro.js",
+    "measure:live": "esbuild src/measurement/liveLatency.ts --bundle --platform=node --external:@anthropic-ai/sdk --external:dotenv --external:web-tree-sitter --outfile=dist/measure-live.js && node dist/measure-live.js",
+    "measure:live-traces": "esbuild src/measurement/liveTracesMain.ts --bundle --platform=node --external:@anthropic-ai/sdk --external:dotenv --external:web-tree-sitter --outfile=dist/measure-live-traces.js && node dist/measure-live-traces.js",
+    "measure:live-controls": "esbuild src/measurement/liveControlsMain.ts --bundle --platform=node --external:@anthropic-ai/sdk --external:dotenv --external:web-tree-sitter --outfile=dist/measure-live-controls.js && node dist/measure-live-controls.js",
+    "measure:live-one-hop": "esbuild src/measurement/liveOneHopMain.ts --bundle --platform=node --external:@anthropic-ai/sdk --external:dotenv --external:web-tree-sitter --outfile=dist/measure-live-one-hop.js && node dist/measure-live-one-hop.js"
   },
   "jest": {
     "preset": "ts-jest",
@@ -69,12 +162,14 @@
     "testMatch": [
       "<rootDir>/src/**/*.test.ts"
     ],
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "<rootDir>/src/test/creational/"
+    ],
     "moduleNameMapper": {
       "^@/(.*)$": "<rootDir>/src/$1"
     },
-    "setupFiles": [
-      "dotenv/config"
-    ],
+    "resolver": "<rootDir>/jest.offlineResolver.js",
     "transform": {
       "^.+\\.ts$": [
         "ts-jest",

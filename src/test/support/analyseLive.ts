@@ -6,7 +6,10 @@ import { setExtensionPath } from '../../context/javaParser';
 import { SYSTEM_PROMPT } from '../../prompts/systemPrompt';
 import { createUserPrompt } from '../../prompts/userPrompts';
 import { callClaude } from '../../utils/claude';
-import { createHeuristicPrompt } from '../../prompts/heuristics';
+import {
+  createHeuristicPrompt,
+  HEURISTIC_CATEGORIES,
+} from '../../prompts/heuristics';
 import type { HeuristicCategory } from '../../prompts/heuristics';
 import { TCResult } from '../../comment/tcResult';
 
@@ -35,13 +38,23 @@ function readMockSource(sourceFile: string): string {
  * @param heuristic - The heuristic category whose prompt should be appended to the system prompt.
  * @param sourceFile - File under src/test/mockCode to read from, or an absolute
  *   path to a mock file elsewhere (e.g. next to the test). Defaults to "MockTest.java".
- * @throws If the construct cannot be found or context cannot be built.
+ * @throws If `heuristic` is not a known category, the construct cannot be
+ *   found, or context cannot be built.
  */
 export async function analyseConstruct(
   name: string,
   heuristic: HeuristicCategory,
   sourceFile: string = 'MockTest.java',
 ): Promise<TCResult> {
+  // A cast like `'prototype' as HeuristicCategory` gets past the type checker,
+  // and createHeuristicPrompt would then append the text "undefined" and still
+  // spend a billed call. Fail before reaching Claude instead.
+  if (!HEURISTIC_CATEGORIES.includes(heuristic)) {
+    throw new Error(
+      `Unknown heuristic category "${heuristic}". Expected one of: ${HEURISTIC_CATEGORIES.join(', ')}.`,
+    );
+  }
+
   const mockSource = readMockSource(sourceFile);
   const mockLines = mockSource.split('\n');
   const fileName = path.basename(sourceFile);

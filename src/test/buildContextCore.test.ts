@@ -1,5 +1,4 @@
 import { extractImports } from '@/context/buildContext';
-import { loadMock } from './support/mockSource';
 
 /**
  * Tests extractImports — the pure, vscode-free context assembler.
@@ -8,11 +7,24 @@ import { loadMock } from './support/mockSource';
  * WHICH constructs are TC candidates is covered in per-heuristic fixture tests.
  */
 
-const MOCK = loadMock('MockTest.java');
+/**
+ * A file with no package and no imports. Card 18 (known issue 3): this used to be read from
+ * `src/test/mockCode/MockTest.java`, which was never committed, so the test always failed.
+ */
+const NO_IMPORTS = [
+  '/** A sample class with no package or imports. */',
+  'public class Sample {',
+  '  private int count;',
+  '',
+  '  public int next() {',
+  '    return ++count;',
+  '  }',
+  '}',
+].join('\n');
 
-describe('extractImports — assembly against MockTest.java', () => {
+describe('extractImports — a file without imports', () => {
   test('finds no imports when file has none', () => {
-    const imports = extractImports(MOCK);
+    const imports = extractImports(NO_IMPORTS);
     expect(imports).toEqual([]);
   });
 });
