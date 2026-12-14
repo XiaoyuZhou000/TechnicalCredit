@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="650" viewBox="0 0 1200 650" role="img" aria-labelledby="title description">
+  <title id="title">TechnicalCredit system architecture and contribution boundary</title>
+  <desc id="description">The earlier project supplied manual analysis, a Tree-sitter Java parser, category prompts, Claude and ADR matching, and the review interface. The current fork also uses that parser for background construct enumeration, import outlines, and dependency summaries. It adds file events, a scheduler, result cache and live gate, a real background detector, one-hop import context, a suggestion store, and a shared detection service refactored from the original logic.</desc>
+  <defs>
+    <marker id="arrow-old" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1 L8 5 L1 9" fill="none" stroke="#64748b" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrow-new" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1 L8 5 L1 9" fill="none" stroke="#2563eb" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; fill: #0f172a; }
+      .heading { font-size: 24px; font-weight: 700; }
+      .section { font-size: 16px; font-weight: 700; letter-spacing: 1.1px; }
+      .node-title { font-size: 18px; font-weight: 650; }
+      .node-sub { font-size: 14px; fill: #475569; }
+      .foot { font-size: 14px; fill: #475569; }
+      .old-edge { fill: none; stroke: #64748b; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#arrow-old); }
+      .new-edge { fill: none; stroke: #2563eb; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#arrow-new); }
+      .reuse-edge { fill: none; stroke: #64748b; stroke-width: 2.1; stroke-dasharray: 6 5; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#arrow-old); }
+      .old-node { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.7; }
+      .new-node { fill: #ffffff; stroke: #60a5fa; stroke-width: 1.9; }
+      .aux-node { fill: #dbeafe; stroke: #93c5fd; stroke-width: 1.5; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="650" fill="#ffffff"/>
+  <text x="50" y="49" class="heading">TechnicalCredit: from manual analysis to background delivery</text>
+  <text x="50" y="75" class="foot">Grey: inherited at the fork point · Blue: added or refactored on our merged main</text>
+
+  <rect x="45" y="96" width="1110" height="193" rx="18" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="69" y="127" class="section" fill="#475569">EARLIER STUDENT PROJECT</text>
+
+  <rect x="70" y="154" width="205" height="95" rx="12" class="old-node"/>
+  <text x="172.5" y="191" class="node-title" text-anchor="middle">Manual command</text>
+  <text x="172.5" y="217" class="node-sub" text-anchor="middle">Select a Java construct</text>
+
+  <rect x="340" y="154" width="205" height="95" rx="12" class="old-node"/>
+  <text x="442.5" y="191" class="node-title" text-anchor="middle">Tree-sitter parser</text>
+  <text x="442.5" y="217" class="node-sub" text-anchor="middle">Construct context</text>
+
+  <rect x="920" y="154" width="210" height="95" rx="12" class="old-node"/>
+  <text x="1025" y="191" class="node-title" text-anchor="middle">Review UI</text>
+  <text x="1025" y="217" class="node-sub" text-anchor="middle">Preview · Accept · Dismiss</text>
+
+  <rect x="45" y="306" width="1110" height="295" rx="18" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5"/>
+  <text x="69" y="337" class="section" fill="#1d4ed8">OUR ADDITIONS ON MAIN</text>
+
+  <rect x="70" y="367" width="205" height="95" rx="12" class="new-node"/>
+  <text x="172.5" y="404" class="node-title" text-anchor="middle">File event monitor</text>
+  <text x="172.5" y="430" class="node-sub" text-anchor="middle">Open · Edit · Save · Close</text>
+
+  <rect x="340" y="367" width="205" height="95" rx="12" class="new-node"/>
+  <text x="442.5" y="404" class="node-title" text-anchor="middle">Scheduler</text>
+  <text x="442.5" y="430" class="node-sub" text-anchor="middle">Quiet · Cooldown · Dedup</text>
+
+  <rect x="610" y="367" width="240" height="95" rx="12" class="new-node"/>
+  <text x="730" y="404" class="node-title" text-anchor="middle">Real background detector</text>
+  <text x="730" y="430" class="node-sub" text-anchor="middle">Enumerates Java constructs</text>
+
+  <rect x="920" y="367" width="210" height="95" rx="12" class="new-node"/>
+  <text x="1025" y="404" class="node-title" text-anchor="middle">Suggestion store</text>
+  <text x="1025" y="430" class="node-sub" text-anchor="middle">Freshness · Analysis mode</text>
+
+  <rect x="610" y="154" width="240" height="95" rx="12" class="new-node"/>
+  <text x="730" y="190" class="node-title" text-anchor="middle">Shared detection service</text>
+  <text x="730" y="216" class="node-sub" text-anchor="middle">Inherited prompts · Claude · ADR</text>
+  <text x="730" y="237" class="node-sub" text-anchor="middle">Refactored in our fork</text>
+
+  <rect x="340" y="509" width="205" height="62" rx="11" class="aux-node"/>
+  <text x="442.5" y="547" class="node-sub" text-anchor="middle">Result cache + live gate</text>
+
+  <rect x="610" y="509" width="240" height="62" rx="11" class="aux-node"/>
+  <text x="730" y="537" class="node-sub" text-anchor="middle">Import index + one-hop context</text>
+  <text x="730" y="557" class="node-sub" text-anchor="middle">Tree-sitter outlines + summaries</text>
+
+  <path d="M275 201 H340" class="old-edge"/>
+  <path d="M545 201 H610" class="old-edge"/>
+  <path d="M850 201 H920" class="old-edge"/>
+  <path d="M545 215 H580 V385 H610" class="reuse-edge"/>
+  <path d="M545 235 H565 V280 H865 V540 H850" class="reuse-edge"/>
+  <text x="590" y="350" class="node-sub">parser reused</text>
+
+  <path d="M275 414 H340" class="new-edge"/>
+  <path d="M545 414 H610" class="new-edge"/>
+  <path d="M730 367 V249" class="new-edge"/>
+  <path d="M850 222 H882 V414 H920" class="new-edge"/>
+  <path d="M1025 367 V249" class="new-edge"/>
+  <path d="M442.5 509 V462" class="new-edge"/>
+  <path d="M730 509 V462" class="new-edge"/>
+
+  <text x="50" y="620" class="foot">Dashed arrows: the background detector, import index, and one-hop summaries reuse the inherited Tree-sitter parser.</text>
+  <text x="50" y="639" class="foot">Result return is abbreviated: detection flows back through the scheduler before the suggestion store and review UI.</text>
+</svg>
